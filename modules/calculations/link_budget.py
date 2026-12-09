@@ -1,50 +1,81 @@
-"""
-SatLink Satellite Communication Link Budget Calculation Engine.
-Description: Reusable backend module for calculating Free Space Path Loss (FSPL),
-EIRP, Received Signal Power, and unit conversions.
-"""
+"""Free-space RF link budget calculations."""
 
 import math
 
+# Fundamental physical constants
 SPEED_OF_LIGHT = 299792458.0  # m/s
+
+
+def _finite(value: float, label: str) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"{label} must be finite.")
+    return value
+
+
+def _positive(value: float, label: str) -> float:
+    if _finite(value, label) <= 0:
+        raise ValueError(f"{label} must be greater than zero.")
+    return value
 
 
 def watts_to_dbw(power_watts: float) -> float:
     """Convert power in Watts to dBW."""
-    if power_watts <= 0:
-        raise ValueError("Power must be greater than zero.")
-    return 10.0 * math.log10(power_watts)
+    return 10.0 * math.log10(_positive(power_watts, "Power"))
 
 
 def watts_to_dbm(power_watts: float) -> float:
     """Convert power in Watts to dBm."""
-    if power_watts <= 0:
-        raise ValueError("Power must be greater than zero.")
-    return 10.0 * math.log10(power_watts * 1000.0)
+    return dbw_to_dbm(watts_to_dbw(power_watts))
 
 
 def dbw_to_dbm(power_dbw: float) -> float:
     """Convert power in dBW to dBm."""
-    return power_dbw + 30.0
+    return _finite(power_dbw, "Power") + 30.0
 
 
 def dbm_to_dbw(power_dbm: float) -> float:
     """Convert power in dBm to dBW."""
-    return power_dbm - 30.0
+    return _finite(power_dbm, "Power") - 30.0
 
 
 def calculate_fspl(frequency_hz: float, slant_range_m: float) -> float:
     """Calculate Free Space Path Loss (FSPL) in dB."""
-    if frequency_hz <= 0 or slant_range_m <= 0:
-        raise ValueError("Frequency and slant range must be positive non-zero values.")
-    ratio = (4.0 * math.pi * slant_range_m * frequency_hz) / SPEED_OF_LIGHT
-    return 20.0 * math.log10(ratio)
+    log_frequency = math.log10(_positive(frequency_hz, "Frequency"))
+    log_range = math.log10(_positive(slant_range_m, "Slant range"))
+    return 20.0 * (
+        math.log10(4.0 * math.pi / SPEED_OF_LIGHT) + log_range + log_frequency
+    )
 
 
 def calculate_eirp(tx_power_watts: float, tx_antenna_gain_dbi: float) -> float:
     """Calculate Effective Isotropic Radiated Power (EIRP) in dBW."""
-    pt_dbw = watts_to_dbw(tx_power_watts)
-    return pt_dbw + tx_antenna_gain_dbi
+    gain = _finite(tx_antenna_gain_dbi, "Transmitter antenna gain")
+    return _finite(watts_to_dbw(tx_power_watts) + gain, "EIRP")
+
+
+def _received_power(
+    tx_power_watts: float,
+    tx_antenna_gain_dbi: float,
+    rx_antenna_gain_dbi: float,
+    frequency_hz: float,
+    slant_range_m: float,
+    additional_losses_db: float,
+) -> dict[str, float]:
+    if _finite(additional_losses_db, "Additional losses") < 0:
+        raise ValueError("Additional losses cannot be negative.")
+
+    eirp_dbw = calculate_eirp(tx_power_watts, tx_antenna_gain_dbi)
+    fspl_db = calculate_fspl(frequency_hz, slant_range_m)
+    total_losses_db = _finite(fspl_db + additional_losses_db, "Total losses")
+    rx_gain = _finite(rx_antenna_gain_dbi, "Receiver antenna gain")
+    received_dbw = _finite(eirp_dbw + rx_gain - total_losses_db, "Received power")
+    return {
+        "eirp_dbw": eirp_dbw,
+        "fspl_db": fspl_db,
+        "total_losses_db": total_losses_db,
+        "received_power_dbw": received_dbw,
+        "received_power_dbm": dbw_to_dbm(received_dbw),
+    }
 
 
 def calculate_received_power(
@@ -54,22 +85,14 @@ def calculate_received_power(
     frequency_hz: float,
     slant_range_m: float,
     additional_losses_db: float = 0.0,
-) -> dict:
-    """Calculate Received Signal Power and link budget parameters."""
-    if additional_losses_db < 0:
-        raise ValueError("Additional losses cannot be negative.")
-
-    eirp_dbw = calculate_eirp(tx_power_watts, tx_antenna_gain_dbi)
-    fspl_db = calculate_fspl(frequency_hz, slant_range_m)
-    total_losses_db = fspl_db + additional_losses_db
-
-    pr_dbw = eirp_dbw + rx_antenna_gain_dbi - total_losses_db
-    pr_dbm = dbw_to_dbm(pr_dbw)
-
-    return {
-        "eirp_dbw": round(eirp_dbw, 2),
-        "fspl_db": round(fspl_db, 2),
-        "total_losses_db": round(total_losses_db, 2),
-        "received_power_dbw": round(pr_dbw, 2),
-        "received_power_dbm": round(pr_dbm, 2),
-    }
+) -> dict[str, float]:
+    """Return the link budget rounded to two decimal places."""
+    metrics = _received_power(
+        tx_power_watts,
+        tx_antenna_gain_dbi,
+        rx_antenna_gain_dbi,
+        frequency_hz,
+        slant_range_m,
+        additional_losses_db,
+    )
+    return {key: round(value, 2) for key, value in metrics.items()}
