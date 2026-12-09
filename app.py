@@ -1,195 +1,37 @@
-import streamlit as st
 import math
+
 import numpy as np
 import plotly.graph_objects as go
+import streamlit as st
 
-from modules.calculations.link_budget import (calculate_received_power, calculate_fspl)
+from modules.calculations.link_budget import calculate_fspl, calculate_received_power
+from modules.dashboard.comparison import render_comparison
+from modules.dashboard.mission import read_mission, render_mission
 
-st.set_page_config(
-    page_title="SatLink",
-    page_icon="🛰️",
-    layout="wide"
-)
 
+st.set_page_config(page_title="SatLink", page_icon="🛰️", layout="wide")
 st.title("🛰️ SatLink")
+st.subheader("Satellite Communication Link Budget and Mission Analysis")
 
-st.subheader(
-    "Satellite Communication Link Budget "
-    "and Mission Analysis Platform"
+mission = read_mission()
+mission_tab, analysis_tab, comparison_tab = st.tabs(
+    [
+        "🛰️ Mission Configuration",
+        "📊 Link Budget Analysis",
+        "⚖️ Mission Comparison",
+    ]
 )
 
-st.write("Welcome to the SatLink Mission Analysis Dashboard!")
-# -----------------------------------
-# DASHBOARD NAVIGATION
-# -----------------------------------
-
-tab1, tab2, tab3 = st.tabs([
-    "🛰️ Mission Configuration",
-    "📊 Link Budget Analysis",
-    "⚖️ Mission Comparison"
-])
-# -----------------------------------
-# MISSION CONFIGURATION SIDEBAR
-# -----------------------------------
-
-st.sidebar.header("Mission Configuration")
-
-mission_name = st.sidebar.text_input(
-    "Mission Name",
-    value="SatLink Demo"
-)
-
-altitude = st.sidebar.number_input(
-    "Satellite Altitude (km)",
-    min_value=0.0,
-    value=500.0,
-    step=10.0
-)
-# NEW: Satellite Slant Range
-slant_range = st.sidebar.number_input(
-    "Satellite Slant Range (km)",
-    min_value=0.0,
-    value=500.0,
-    step=10.0,
-    help="Distance between the satellite and ground station"
-)
-
-frequency = st.sidebar.number_input(
-    "Communication Frequency (GHz)",
-    min_value=0.0,
-    value=2.2,
-    step=0.1
-)
-
-tx_power = st.sidebar.number_input(
-    "Transmitter Power (dBW)",
-    value=20.0,
-    step=1.0
-)
-
-tx_gain = st.sidebar.number_input(
-    "Transmitter Antenna Gain (dBi)",
-    value=15.0,
-    step=1.0
-)
-
-rx_gain = st.sidebar.number_input(
-    "Receiver Antenna Gain (dBi)",
-    value=30.0,
-    step=1.0
-)
-
-system_losses = st.sidebar.number_input(
-    "System Losses (dB)",
-    min_value=0.0,
-    value=2.0,
-    step=0.5
-)
-
-data_rate = st.sidebar.number_input(
-    "Data Rate (Mbps)",
-    min_value=0.0,
-    value=1.0,
-    step=0.1
-)
-
-# -----------------------------------
-# INPUT VALIDATION
-# -----------------------------------
-
-def validate_inputs():
-    errors = []
-
-    # Check mission name
-    if not mission_name.strip():
-        errors.append("Mission name cannot be empty.")
-
-    # Check satellite altitude
-    if not math.isfinite(altitude) or not (100 <= altitude <= 50000):
-        errors.append(
-            "Satellite altitude must be between "
-            "100 and 50,000 km."
-        )
-
-    # Check frequency
-    if not math.isfinite(frequency) or not (0 < frequency <= 1000):
-        errors.append(
-            "Frequency must be greater than 0 and at most 1000 GHz."
-        )
-
-    # Check transmitter power
-    if not math.isfinite(tx_power) or not (-300 <= tx_power <= 300):
-        errors.append(
-            "Transmitter power must be between -300 and 300 dBW."
-        )
-
-    # Check antenna gains
-    if not math.isfinite(tx_gain) or not math.isfinite(rx_gain):
-        errors.append(
-            "Antenna gains must be finite numbers."
-        )
-
-    # Check system losses
-    if not math.isfinite(system_losses) or system_losses < 0:
-        errors.append(
-            "System losses cannot be negative."
-        )
-
-    # Check data rate
-    if not math.isfinite(data_rate) or data_rate <= 0:
-        errors.append(
-            "Data rate must be greater than zero."
-        )
-
-    # Check satellite slant range
-    if not math.isfinite(slant_range) or slant_range < altitude:
-        errors.append(
-            "Slant range must be at least the satellite altitude."
-        )
-
-    return errors
+with mission_tab:
+    render_mission(mission)
 
 
-# -----------------------------------
-# VALIDATE MISSION BUTTON
-# -----------------------------------
-with tab1:
-    st.divider()
-
-    st.header("Mission Validation")
-
-    if st.button("Validate Mission Configuration"):
-        errors = validate_inputs()
-
-        if errors:
-            for error in errors:
-                st.error(error)
-        else:
-            st.success(
-                "Mission configuration validated successfully!"
-            )
-
-# -----------------------------------
-# MISSION SUMMARY (TAB 1)
-# -----------------------------------
-with tab1:
-    st.divider()
-    st.header("🛰️ Mission Summary")
-    st.write(f"**Mission Name:** {mission_name}")
-    st.write(f"**Satellite Altitude:** {altitude} km")
-    st.write(f"**Satellite Slant Range:** {slant_range} km")
-    st.write(f"**Communication Frequency:** {frequency} GHz")
-    st.write(f"**Transmitter Power:** {tx_power} dBW")
-    st.write(f"**Transmitter Antenna Gain:** {tx_gain} dBi")
-    st.write(f"**Receiver Antenna Gain:** {rx_gain} dBi")
-    st.write(f"**System Losses:** {system_losses} dB")
-    st.write(f"**Data Rate:** {data_rate} Mbps")
-
-
-# -----------------------------------
-# LINK BUDGET ANALYSIS (TAB 2)
-# -----------------------------------
-with tab2:
+with analysis_tab:
+    mission_name, data_rate = mission.name, mission.data_rate
+    link = mission.link
+    altitude, slant_range, frequency = link.altitude, link.slant_range, link.frequency
+    tx_power, tx_gain, rx_gain = link.tx_power, link.tx_gain, link.rx_gain
+    system_losses = link.losses
     st.divider()
 
     st.header("📊 Link Budget Results")
@@ -219,7 +61,7 @@ with tab2:
 
     if st.button("Calculate Link Budget"):
 
-        errors = validate_inputs()
+        errors = mission.errors()
 
         if errors:
             st.session_state.link_results = None
@@ -312,7 +154,7 @@ with tab2:
         step=100.0
     )
 
-    errors = validate_inputs()
+    errors = mission.errors()
 
     if errors:
         st.warning(
@@ -392,7 +234,7 @@ with tab2:
         "contribute to the final received power."
     )
 
-    errors = validate_inputs()
+    errors = mission.errors()
 
     if errors:
         st.warning(
@@ -712,292 +554,5 @@ with tab2:
         "0 dB threshold separating positive and negative margins."
     )
 
-# ==========================================
-# TAB 3 - MISSION COMPARISON
-# ==========================================
-
-with tab3:
-
-    st.header("⚖️ Mission A vs. Mission B Comparison")
-
-    st.write(
-        "Compare two satellite communication missions "
-        "using independent mission parameters."
-    )
-
-    col_a, col_b = st.columns(2)
-
-    # --------------------------------------
-    # MISSION A INPUTS
-    # --------------------------------------
-
-    with col_a:
-
-        st.subheader("Mission A")
-
-        a_altitude = st.number_input(
-            "Altitude A (km)",
-            min_value=100.0,
-            value=500.0,
-            key="a_altitude"
-        )
-
-        a_range = st.number_input(
-            "Slant Range A (km)",
-            min_value=0.0,
-            value=500.0,
-            key="a_range"
-        )
-
-        a_frequency = st.number_input(
-            "Frequency A (GHz)",
-            min_value=0.0,
-            value=2.2,
-            key="a_frequency"
-        )
-
-        a_power = st.number_input(
-            "Tx Power A (dBW)",
-            value=20.0,
-            key="a_power"
-        )
-
-        a_tx_gain = st.number_input(
-            "Tx Gain A (dBi)",
-            value=15.0,
-            key="a_tx_gain"
-        )
-
-        a_rx_gain = st.number_input(
-            "Rx Gain A (dBi)",
-            value=30.0,
-            key="a_rx_gain"
-        )
-
-        a_losses = st.number_input(
-            "System Losses A (dB)",
-            min_value=0.0,
-            value=2.0,
-            key="a_losses"
-        )
-
-    # --------------------------------------
-    # MISSION B INPUTS
-    # --------------------------------------
-
-    with col_b:
-
-        st.subheader("Mission B")
-
-        b_altitude = st.number_input(
-            "Altitude B (km)",
-            min_value=100.0,
-            value=800.0,
-            key="b_altitude"
-        )
-
-        b_range = st.number_input(
-            "Slant Range B (km)",
-            min_value=0.0,
-            value=1000.0,
-            key="b_range"
-        )
-
-        b_frequency = st.number_input(
-            "Frequency B (GHz)",
-            min_value=0.0,
-            value=5.0,
-            key="b_frequency"
-        )
-
-        b_power = st.number_input(
-            "Tx Power B (dBW)",
-            value=25.0,
-            key="b_power"
-        )
-
-        b_tx_gain = st.number_input(
-            "Tx Gain B (dBi)",
-            value=20.0,
-            key="b_tx_gain"
-        )
-
-        b_rx_gain = st.number_input(
-            "Rx Gain B (dBi)",
-            value=35.0,
-            key="b_rx_gain"
-        )
-
-        b_losses = st.number_input(
-            "System Losses B (dB)",
-            min_value=0.0,
-            value=3.0,
-            key="b_losses"
-        )
-
-    # --------------------------------------
-    # CALCULATE BOTH MISSIONS
-    # --------------------------------------
-
-    try:
-        for name, alt, distance, freq, power, gain_tx, gain_rx, losses in [
-            ("Mission A", a_altitude, a_range, a_frequency, a_power, a_tx_gain, a_rx_gain, a_losses),
-            ("Mission B", b_altitude, b_range, b_frequency, b_power, b_tx_gain, b_rx_gain, b_losses),
-        ]:
-            values = (alt, distance, freq, power, gain_tx, gain_rx, losses)
-            if not all(math.isfinite(v) for v in values):
-                raise ValueError(f"{name}: inputs must be finite numbers.")
-            if not 100 <= alt <= 50000:
-                raise ValueError(f"{name}: altitude must be 100–50,000 km.")
-            if distance < alt:
-                raise ValueError(f"{name}: slant range must be at least altitude.")
-            if not (0 < freq <= 1000) or losses < 0 or not (-300 <= power <= 300):
-                raise ValueError(f"{name}: check frequency (0–1000 GHz), power (-300–300 dBW), and nonnegative losses.")
-            power_watts = 10 ** (power / 10)
-            if not math.isfinite(power_watts) or power_watts <= 0:
-                raise ValueError(f"{name}: transmitter power is outside the supported range.")
-
-        result_a = calculate_received_power(
-            tx_power_watts=10 ** (a_power / 10),
-            tx_antenna_gain_dbi=a_tx_gain,
-            rx_antenna_gain_dbi=a_rx_gain,
-            frequency_hz=a_frequency * 1e9,
-            slant_range_m=a_range * 1000,
-            additional_losses_db=a_losses
-        )
-
-        result_b = calculate_received_power(
-            tx_power_watts=10 ** (b_power / 10),
-            tx_antenna_gain_dbi=b_tx_gain,
-            rx_antenna_gain_dbi=b_rx_gain,
-            frequency_hz=b_frequency * 1e9,
-            slant_range_m=b_range * 1000,
-            additional_losses_db=b_losses
-        )
-
-
-        # ----------------------------------
-        # SIDE-BY-SIDE RESULTS
-        # ----------------------------------
-
-        st.divider()
-
-        st.subheader("Mission Comparison Results")
-
-        result_col_a, result_col_b = st.columns(2)
-
-        with result_col_a:
-
-            st.markdown("### Mission A")
-
-            st.metric(
-                "FSPL",
-                f"{result_a['fspl_db']:.2f} dB"
-            )
-
-            st.metric(
-                "EIRP",
-                f"{result_a['eirp_dbw']:.2f} dBW"
-            )
-
-            st.metric(
-                "Received Power",
-                f"{result_a['received_power_dbm']:.2f} dBm"
-            )
-
-        with result_col_b:
-
-            st.markdown("### Mission B")
-
-            st.metric(
-                "FSPL",
-                f"{result_b['fspl_db']:.2f} dB"
-            )
-
-            st.metric(
-                "EIRP",
-                f"{result_b['eirp_dbw']:.2f} dBW"
-            )
-
-            st.metric(
-                "Received Power",
-                f"{result_b['received_power_dbm']:.2f} dBm"
-            )
-
-        # ----------------------------------
-        # RECEIVED POWER COMPARISON GRAPH
-        # ----------------------------------
-
-        st.divider()
-
-        st.subheader("Received Power Comparison")
-
-        power_fig = go.Figure()
-
-        power_fig.add_trace(
-            go.Bar(
-                x=["Mission A", "Mission B"],
-                y=[
-                    result_a["received_power_dbm"],
-                    result_b["received_power_dbm"]
-                ],
-                text=[
-                    f"{result_a['received_power_dbm']:.2f}",
-                    f"{result_b['received_power_dbm']:.2f}"
-                ],
-                textposition="auto"
-            )
-        )
-
-        power_fig.update_layout(
-            title="Received Power Comparison",
-            xaxis_title="Mission",
-            yaxis_title="Received Power (dBm)",
-            template="plotly_white"
-        )
-
-        st.plotly_chart(
-            power_fig,
-            use_container_width=True
-        )
-
-        # ----------------------------------
-        # FSPL COMPARISON GRAPH
-        # ----------------------------------
-
-        st.subheader("Free Space Path Loss Comparison")
-
-        fspl_fig = go.Figure()
-
-        fspl_fig.add_trace(
-            go.Bar(
-                x=["Mission A", "Mission B"],
-                y=[
-                    result_a["fspl_db"],
-                    result_b["fspl_db"]
-                ],
-                text=[
-                    f"{result_a['fspl_db']:.2f}",
-                    f"{result_b['fspl_db']:.2f}"
-                ],
-                textposition="auto"
-            )
-        )
-
-        fspl_fig.update_layout(
-            title="FSPL Comparison",
-            xaxis_title="Mission",
-            yaxis_title="Free Space Path Loss (dB)",
-            template="plotly_white"
-        )
-
-        st.plotly_chart(
-            fspl_fig,
-            use_container_width=True
-        )
-
-    except (ValueError, OverflowError) as error:
-
-        st.error(
-            f"Mission comparison error: {error}"
-        )
+with comparison_tab:
+    render_comparison()
