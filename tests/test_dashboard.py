@@ -19,14 +19,15 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 3
+    assert len(dashboard.tabs) == 4
     assert metric(dashboard, "EIRP") == "N/A"
     assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
     assert metric(dashboard, "Link Margin") == "43.70 dB"
+    assert metric(dashboard, "Zenith Slant Range") == "500.00 km"
 
     specs = [json.loads(chart.proto.spec) for chart in dashboard.get("plotly_chart")]
-    assert len(specs) == 6
-    power, waterfall, frequency, margin, comparison, fspl = specs
+    assert len(specs) == 7
+    power, waterfall, frequency, margin, comparison, fspl, orbit = specs
     assert power["data"][0]["y"][0] == pytest.approx(-60.28, abs=0.01)
     assert sum(waterfall["data"][0]["y"]) == pytest.approx(-60.28, abs=0.01)
     assert frequency["data"][1]["x"] == [2.2]
@@ -34,6 +35,7 @@ def test_default_tabs_and_charts(dashboard):
     assert (
         comparison["data"][0]["x"] == fspl["data"][0]["x"] == ["Mission A", "Mission B"]
     )
+    assert orbit["layout"]["shapes"][0]["x0"] == 10
 
 
 def test_validated_calculation_clears_stale_results(dashboard):
@@ -67,7 +69,7 @@ def test_invalid_comparison_keeps_main_analysis_available(dashboard):
     dashboard.number_input(key="a_frequency").set_value(0.0).run()
     assert any("Mission A: Frequency" in item.value for item in dashboard.error)
     assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
-    assert len(dashboard.get("plotly_chart")) == 4
+    assert len(dashboard.get("plotly_chart")) == 5
     assert not dashboard.exception
 
 
@@ -79,4 +81,20 @@ def test_sensitivity_bounds_and_link_status(dashboard):
     assert any("Maximum frequency" in item.value for item in dashboard.error)
     assert any("LINK BELOW THRESHOLD" in item.value for item in dashboard.error)
     assert any("Maximum distance" in item.value for item in dashboard.warning)
+    assert not dashboard.exception
+
+
+def test_geo_validation_and_minimum_elevation(dashboard):
+    dashboard.selectbox[0].set_value("GEO").run()
+    assert any("GEO altitude" in item.value for item in dashboard.warning)
+    assert any("near-zero inclination" in item.value for item in dashboard.warning)
+    dashboard.number_input(key="orbit_altitude").set_value(35786.0)
+    next(
+        item
+        for item in dashboard.number_input
+        if item.label == "Orbital Inclination (degrees)"
+    ).set_value(0.0)
+    dashboard.number_input(key="minimum_elevation").set_value(90.0)
+    dashboard.run()
+    assert metric(dashboard, "Slant Range at Minimum Elevation") == "35786.00 km"
     assert not dashboard.exception
