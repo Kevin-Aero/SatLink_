@@ -90,14 +90,23 @@ def render_range_chart(link: RadioLink):
     )
 
 
+
 def render_waterfall(link: RadioLink, result: dict[str, float]):
+
     st.divider()
     st.header("Link Budget Waterfall Chart")
-    fspl = calculate_fspl(link.frequency * 1e9, link.slant_range * 1000)
+
+    fspl = calculate_fspl(
+        link.frequency * 1e9,
+        link.slant_range * 1000
+    )
+
     figure = go.Figure(
         go.Waterfall(
             measure=[
                 "absolute",
+                "relative",
+                "relative",
                 "relative",
                 "relative",
                 "relative",
@@ -107,16 +116,29 @@ def render_waterfall(link: RadioLink, result: dict[str, float]):
             x=[
                 "Tx Power",
                 "Tx Gain",
+                "Tx Losses",
+                "Pointing Loss",
                 "Rx Gain",
                 "FSPL",
                 "Other Losses",
                 "Received Power",
             ],
-            y=[link.tx_power + 30, link.tx_gain, link.rx_gain, -fspl, -link.losses, 0],
+            y=[
+                link.tx_power + 30,
+                link.tx_gain,
+                -link.tx_losses,
+                -link.pointing_loss,
+                link.rx_gain,
+                -fspl,
+                -link.losses,
+                0
+            ],
             textposition="outside",
             text=[
                 f"{link.tx_power + 30:.2f}",
                 f"{link.tx_gain:+.2f}",
+                f"{-link.tx_losses:+.2f}",
+                f"{-link.pointing_loss:+.2f}",
                 f"{link.rx_gain:+.2f}",
                 f"{-fspl:+.2f}",
                 f"{-link.losses:+.2f}",
@@ -124,9 +146,22 @@ def render_waterfall(link: RadioLink, result: dict[str, float]):
             ],
         )
     )
-    figure.update_layout(yaxis_title="Cumulative Power (dBm)", template="plotly_white")
-    st.plotly_chart(figure, width="stretch")
-    st.metric("Final Received Power", f"{result['received_power_dbm']:.2f} dBm")
+
+    figure.update_layout(
+        yaxis_title="Cumulative Power (dBm)",
+        template="plotly_white"
+    )
+
+    st.plotly_chart(
+        figure,
+        width="stretch"
+    )
+
+    st.metric(
+        "Final Received Power",
+        f"{result['received_power_dbm']:.2f} dBm"
+    )
+
 
 
 def render_frequency_chart(link: RadioLink):

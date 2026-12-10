@@ -23,8 +23,6 @@ def main():
         "and Mission Analysis"
     )
 
-    mission = read_mission()
-
     (
         mission_tab,
         analysis_tab,
@@ -39,6 +37,13 @@ def main():
         "📡 Antenna Analysis"
     ])
 
+    # Read antenna configuration first
+    with antenna_tab:
+        render_antenna()
+
+    # Read mission using updated antenna inputs
+    mission = read_mission()
+
     with mission_tab:
         render_mission(mission)
 
@@ -50,9 +55,6 @@ def main():
 
     with orbit_tab:
         render_orbit()
-
-    with antenna_tab:
-        render_antenna()
 
 
 if __name__ == "__main__":
