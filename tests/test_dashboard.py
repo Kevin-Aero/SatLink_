@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+
+@pytest.fixture
+def dashboard():
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    app = AppTest.from_file(str(app_path), default_timeout=20).run()
+    assert not app.exception
+    return app
+
+
+def metric(app, label):
+    return next(item.value for item in app.metric if item.label == label)
+
+
+def test_default_tabs_and_charts(dashboard):
+    assert not dashboard.error
+    assert len(dashboard.tabs) == 4
+    assert metric(dashboard, "EIRP") == "N/A"
+    assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
+    assert metric(dashboard, "Link Margin") == "43.70 dB"
+    assert metric(dashboard, "Zenith Slant Range") == "500.00 km"
+
+    specs = [json.loads(chart.proto.spec) for chart in dashboard.get("plotly_chart")]
+    assert len(specs) == 7
+    power, waterfall, frequency, margin, comparison, fspl, orbit = specs
+    assert power["data"][0]["y"][0] == pytest.approx(-60.28, abs=0.01)
+    assert sum(waterfall["data"][0]["y"]) == pytest.approx(-60.28, abs=0.01)
+    assert frequency["data"][1]["x"] == [2.2]
+    assert margin["layout"]["shapes"][0]["y0"] == 0
+    assert (
+        comparison["data"][0]["x"] == fspl["data"][0]["x"] == ["Mission A", "Mission B"]
+    )
+    assert orbit["layout"]["shapes"][0]["x0"] == 10
+
+
+def test_validated_calculation_clears_stale_results(dashboard):
+    dashboard.button[0].click().run()
+    assert any(
+        "Mission configuration validated" in item.value for item in dashboard.success
+    )
+
+    dashboard.button[1].click().run()
+    assert metric(dashboard, "Free Space Path Loss (FSPL)") == "153.28 dB"
+    assert metric(dashboard, "EIRP") == "35.00 dBW"
+
+    dashboard.sidebar.number_input[2].set_value(4.4).run()
+    assert metric(dashboard, "EIRP") == "N/A"
+    dashboard.button[1].click().run()
+    assert metric(dashboard, "Free Space Path Loss (FSPL)") == "159.30 dB"
+    assert not dashboard.exception
+
+
+def test_invalid_mission_does_not_produce_link_quality(dashboard):
+    dashboard.sidebar.number_input[1].set_value(400.0).run()
+    assert any(
+        "Slant range must be finite and at least" in item.value
+        for item in dashboard.error
+    )
+    assert all(item.label != "Link Margin" for item in dashboard.metric)
+    assert not dashboard.exception
+
+
+def test_invalid_comparison_keeps_main_analysis_available(dashboard):
+    dashboard.number_input(key="a_frequency").set_value(0.0).run()
+    assert any("Mission A: Frequency" in item.value for item in dashboard.error)
+    assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
+    assert len(dashboard.get("plotly_chart")) == 5
+    assert not dashboard.exception
+
+
+def test_sensitivity_bounds_and_link_status(dashboard):
+    dashboard.number_input(key="freq_min").set_value(11.0)
+    dashboard.number_input(key="margin_max_range").set_value(500.0)
+    dashboard.number_input(key="required_eb_n0").set_value(60.0)
+    dashboard.run()
+    assert any("Maximum frequency" in item.value for item in dashboard.error)
+    assert any("LINK BELOW THRESHOLD" in item.value for item in dashboard.error)
+    assert any("Maximum distance" in item.value for item in dashboard.warning)
+    assert not dashboard.exception
+
+
+def test_geo_validation_and_minimum_elevation(dashboard):
+    dashboard.selectbox[0].set_value("GEO").run()
+    assert any("GEO altitude" in item.value for item in dashboard.warning)
+    assert any("near-zero inclination" in item.value for item in dashboard.warning)
+    dashboard.number_input(key="orbit_altitude").set_value(35786.0)
+    next(
+        item
+        for item in dashboard.number_input
+        if item.label == "Orbital Inclination (degrees)"
+    ).set_value(0.0)
+    dashboard.number_input(key="minimum_elevation").set_value(90.0)
+    dashboard.run()
+    assert metric(dashboard, "Slant Range at Minimum Elevation") == "35786.00 km"
+    assert not dashboard.exception
