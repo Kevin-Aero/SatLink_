@@ -36,7 +36,7 @@ python -m streamlit run app.py
 | `modules/dashboard/` | Mission inputs, charts, and tab rendering |
 | `modules/calculations/link_budget.py` | RF calculations and sensitivity analysis |
 | `modules/calculations/orbit_geometry.py` | Spherical-Earth slant-range formulas |
-| `docs/` | [Link quality formulas](docs/link_quality.md) and [orbit geometry assumptions](docs/orbit_geometry.md) |
+| `docs/` | [Link quality](docs/link_quality.md), [orbital geometry](docs/orbit_geometry.md), and [antenna backend](docs/antenna_backend.md) |
 | `tests/` | Calculation regressions and Streamlit interaction tests |
 
 Install the development requirements and run the test suite from the repository root:
