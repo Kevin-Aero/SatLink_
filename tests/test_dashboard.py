@@ -19,7 +19,12 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 4
+    assert len(dashboard.tabs) == 5
+    assert dashboard.tabs[4].label == "📡 Antenna Analysis"
+    assert metric(dashboard, "Antenna Gain") == "N/A"
+    assert metric(dashboard, "Half-Power Beamwidth") == "N/A"
+    assert metric(dashboard, "Pointing Loss") == "N/A"
+    assert metric(dashboard, "Effective EIRP") == "N/A"
     assert metric(dashboard, "EIRP") == "N/A"
     assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
     assert metric(dashboard, "Link Margin") == "43.70 dB"

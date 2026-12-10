@@ -67,6 +67,27 @@ def read_mission() -> Mission:
     sidebar = st.sidebar
     sidebar.header("Mission Configuration")
     name = sidebar.text_input("Mission Name", value="SatLink Demo")
+
+    # Transmitter antenna gain source
+    sidebar.subheader("Antenna Gain Configuration")
+
+    gain_source = sidebar.radio(
+        "Transmitter Antenna Gain Source",
+        [
+            "Manual Antenna Gain",
+            "Calculated Parabolic Antenna Gain"
+        ],
+        index=0,
+        disabled=True,
+        key="antenna_gain_source"
+    )
+
+    sidebar.caption(
+        "Calculated antenna gain will become available "
+        "after antenna backend integration. "
+        "Manual antenna gain is currently active."
+    )
+
     link = RadioLink(
         altitude=sidebar.number_input(
             "Satellite Altitude (km)", 0.0, value=500.0, step=10.0
