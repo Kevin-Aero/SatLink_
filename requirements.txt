@@ -1,3 +1,5 @@
 streamlit>=1.50,<2
 numpy
 plotly
+sgp4>=2.23,<3
+skyfield>=1.49,<2

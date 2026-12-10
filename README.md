@@ -9,7 +9,9 @@ SatLink is a Streamlit dashboard for studying free-space satellite communication
 - Received power and link margin over a distance sweep, FSPL over a frequency sweep, and a waterfall of the link budget terms.
 - Geometric satellite-to-station slant range as a function of elevation for a fixed altitude. The orbit tab displays zenith, horizon, and minimum-elevation ranges.
 
-Enter slant range manually in the link budget sidebar. The geometry tab calculates a separate spherical-Earth example. Station coordinates and orbital shape are recorded as inputs for future work. Time-dependent position, pass prediction, and ground coverage remain roadmap items. Enter any modeled propagation, hardware, or miscellaneous losses in **System Losses**.
+Enter slant range manually in the link budget sidebar. The geometry tab calculates a separate spherical-Earth example. Station coordinates and orbital shape are recorded as inputs for future work. Enter any modeled propagation, hardware, or miscellaneous losses in **System Losses**.
+
+The Python backend also supports [TLE-based SGP4 orbital propagation](docs/orbit_propagation.md), including TEME state vectors and WGS84 subsatellite coordinates. Pass prediction and ground coverage are roadmap items.
 
 ## Run locally
 

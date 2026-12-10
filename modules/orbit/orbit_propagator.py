@@ -1,0 +1,113 @@
+"""Propagate a TLE with SGP4 and derive its WGS84 subsatellite coordinates."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import cache
+
+import numpy as np
+from sgp4.api import SGP4_ERRORS, WGS72, Satrec, jday
+from skyfield.api import load, wgs84
+from skyfield.positionlib import Geocentric
+from skyfield.sgp4lib import TEME
+from skyfield.units import Distance, Velocity
+
+from modules.orbit.tle_parser import TLE
+
+
+@dataclass(frozen=True, slots=True)
+class OrbitSample:
+    """UTC epoch, native TEME vectors, WGS84 coordinates, and SGP4 status."""
+
+    timestamp_utc: datetime
+    position_teme_km: tuple[float, float, float] | None
+    velocity_teme_km_s: tuple[float, float, float] | None
+    latitude_deg: float | None
+    longitude_deg: float | None
+    error_code: int
+    error_message: str | None = None
+
+
+@cache
+def _timescale():
+    return load.timescale(builtin=True)
+
+
+def propagate_orbit(
+    tle: TLE, start_utc: datetime, duration: timedelta, time_step: timedelta
+) -> list[OrbitSample]:
+    """Sample SGP4 at the start, on the regular grid, and at the exact end."""
+    if start_utc.utcoffset() is None:
+        raise ValueError("Simulation start must be a timezone-aware datetime.")
+    if duration < timedelta(0):
+        raise ValueError("Simulation duration must be non-negative.")
+    if time_step <= timedelta(0):
+        raise ValueError("Simulation time step must be positive.")
+
+    try:
+        start = start_utc.astimezone(UTC)
+        end = start + duration
+    except OverflowError as error:
+        raise ValueError(
+            "Simulation end is outside the supported datetime range."
+        ) from error
+    timestamps = [start + i * time_step for i in range(duration // time_step + 1)]
+    if timestamps[-1] != end:
+        timestamps.append(end)
+
+    julian_dates = np.asarray(
+        [
+            jday(
+                t.year, t.month, t.day, t.hour, t.minute, t.second + t.microsecond / 1e6
+            )
+            for t in timestamps
+        ]
+    )
+    satellite = Satrec.twoline2rv(tle.line1, tle.line2, WGS72)
+    codes, positions, velocities = satellite.sgp4_array(
+        np.ascontiguousarray(julian_dates[:, 0]),
+        np.ascontiguousarray(julian_dates[:, 1]),
+    )
+
+    # SGP4 vectors stay in their native frame. Only the geographic conversion
+    # uses Skyfield's TEME → GCRS → ITRS rotation before applying WGS84.
+    finite = np.isfinite(positions).all(axis=1) & np.isfinite(velocities).all(axis=1)
+    valid = (codes == 0) & finite
+    geographic = iter(())
+    if valid.any():
+        times = _timescale().from_datetimes(
+            [timestamps[i] for i in np.flatnonzero(valid)]
+        )
+        geocentric = Geocentric.from_time_and_frame_vectors(
+            times,
+            TEME,
+            Distance(km=positions[valid].T),
+            Velocity(km_per_s=velocities[valid].T),
+        )
+        latitudes, longitudes = wgs84.latlon_of(geocentric)
+        geographic = zip(latitudes.degrees, longitudes.degrees)
+
+    samples = []
+    for timestamp, code, position, velocity, usable in zip(
+        timestamps, codes, positions, velocities, valid
+    ):
+        if not usable:
+            error = int(code) if code else -1
+            message = (
+                SGP4_ERRORS.get(error, f"Unknown SGP4 error {error}.")
+                if code
+                else "SGP4 returned non-finite state vectors."
+            )
+            samples.append(
+                OrbitSample(timestamp, None, None, None, None, error, message)
+            )
+            continue
+
+        latitude, longitude = next(geographic)
+        x, y, z = map(float, position)
+        vx, vy, vz = map(float, velocity)
+        samples.append(
+            OrbitSample(
+                timestamp, (x, y, z), (vx, vy, vz), float(latitude), float(longitude), 0
+            )
+        )
+    return samples
