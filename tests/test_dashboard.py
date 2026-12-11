@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 5
+    assert len(dashboard.tabs) == 6
+    assert dashboard.tabs[5].label == "🛰️ Orbital Simulation"
     assert dashboard.tabs[4].label == "📡 Antenna Analysis"
     assert metric(dashboard, "Antenna Gain").endswith(" dBi")
     assert metric(dashboard, "Half-Power Beamwidth").endswith(" degrees")
@@ -228,5 +229,144 @@ def test_manual_gain_mode_restored(dashboard):
     assert metric(
         dashboard, "Link Margin"
     ) == original_margin
+
+    assert not dashboard.exception
+
+
+def test_default_orbital_information(dashboard):
+    assert metric(
+        dashboard, "Orbital Inclination"
+    ) == "51.6498°"
+
+    assert metric(
+        dashboard, "Eccentricity"
+    ) == "0.0003572"
+
+    assert metric(
+        dashboard, "Orbital Period"
+    ) == "92.91 min"
+
+    assert not dashboard.exception
+
+
+def test_orbital_simulation_ground_track(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    assert metric(
+        dashboard, "Valid Position Samples"
+    ) == "94"
+
+    assert metric(
+        dashboard, "Failed Position Samples"
+    ) == "0"
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 11
+
+    assert not dashboard.exception
+
+
+def test_invalid_custom_tle(dashboard):
+    dashboard.selectbox(
+        key="simulation_satellite_source"
+    ).set_value(
+        "Custom Satellite (Manual TLE)"
+    ).run()
+
+    dashboard.text_area(
+        key="simulation_tle_line1"
+    ).set_value("Invalid TLE")
+
+    dashboard.text_area(
+        key="simulation_tle_line2"
+    ).set_value("Invalid TLE")
+
+    dashboard.run()
+
+    assert any(
+        "Invalid TLE" in item.value
+        for item in dashboard.error
+    )
+
+    assert not any(
+        button.key == "run_orbital_simulation"
+        for button in dashboard.button
+    )
+
+    assert not dashboard.exception
+
+
+def test_simulation_duration_controls(dashboard):
+    dashboard.radio(
+        key="simulation_duration_mode"
+    ).set_value("Custom Duration").run()
+
+    dashboard.number_input(
+        key="simulation_duration_minutes"
+    ).set_value(120.0)
+
+    dashboard.select_slider(
+        key="simulation_time_step"
+    ).set_value(60)
+
+    dashboard.run()
+
+    assert metric(
+        dashboard, "Estimated Position Samples"
+    ) == "121"
+
+    assert not dashboard.exception
+
+
+def test_simulation_clears_stale_results(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 11
+
+    dashboard.select_slider(
+        key="simulation_time_step"
+    ).set_value(120).run()
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 10
+
+    assert not dashboard.exception
+
+
+def test_ground_track_longitude_crossings(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    ground_track = next(
+        spec for spec in specs
+        if spec["data"][0]["type"] == "scattergeo"
+    )
+
+    track = ground_track["data"][0]
+
+    assert track["connectgaps"] is False
+    assert len(ground_track["data"]) == 3
+
+    longitudes = track["lon"]
+
+    for previous, current in zip(
+        longitudes, longitudes[1:]
+    ):
+        if previous is not None and current is not None:
+            assert abs(current - previous) <= 180
 
     assert not dashboard.exception
