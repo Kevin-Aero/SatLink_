@@ -48,10 +48,65 @@ def calculate_fspl(frequency_hz: float, slant_range_m: float) -> float:
     )
 
 
+def calculate_parabolic_gain(
+    diameter_m: float, frequency_hz: float, efficiency: float
+) -> float:
+    """Return boresight dish gain in dBi for aperture efficiency in (0, 1]."""
+    diameter = _positive(diameter_m, "Dish diameter")
+    frequency = _positive(frequency_hz, "Frequency")
+    if not 0 < efficiency <= 1:
+        raise ValueError("Aperture efficiency must be a fraction in (0, 1].")
+
+    log_aperture = (
+        math.log10(math.pi / SPEED_OF_LIGHT)
+        + math.log10(diameter)
+        + math.log10(frequency)
+    )
+    return 10.0 * math.log10(efficiency) + 20.0 * log_aperture
+
+
+def calculate_half_power_beamwidth(diameter_m: float, frequency_hz: float) -> float:
+    """Estimate the full 3 dB dish beamwidth in degrees using 70λ/D."""
+    diameter = _positive(diameter_m, "Dish diameter")
+    frequency = _positive(frequency_hz, "Frequency")
+    log_beamwidth = (
+        math.log10(70.0 * SPEED_OF_LIGHT) - math.log10(frequency) - math.log10(diameter)
+    )
+    try:
+        return _positive(10.0**log_beamwidth, "Half-power beamwidth")
+    except OverflowError as error:
+        raise ValueError("Half-power beamwidth must be finite.") from error
+
+
+def calculate_pointing_loss(pointing_error_deg: float, beamwidth_deg: float) -> float:
+    """Estimate positive pointing loss in dB near boresight using 12(error/HPBW)²."""
+    beamwidth = _positive(beamwidth_deg, "Half-power beamwidth")
+    if not 0 <= pointing_error_deg <= 180:
+        raise ValueError("Pointing error must be between 0 and 180 degrees.")
+
+    offset_ratio = pointing_error_deg / beamwidth
+    return _finite(12.0 * offset_ratio * offset_ratio, "Pointing loss")
+
+
+def calculate_effective_eirp(
+    tx_power_dbw: float,
+    tx_antenna_gain_dbi: float,
+    tx_losses_db: float = 0.0,
+    pointing_loss_db: float = 0.0,
+) -> float:
+    """Return transmitter power plus boresight gain minus both transmit losses."""
+    power = _finite(tx_power_dbw, "Transmitter power")
+    gain = _finite(tx_antenna_gain_dbi, "Transmitter antenna gain")
+    if _finite(tx_losses_db, "Transmitter losses") < 0:
+        raise ValueError("Transmitter losses cannot be negative.")
+    if _finite(pointing_loss_db, "Pointing loss") < 0:
+        raise ValueError("Pointing loss cannot be negative.")
+    return _finite(power + gain - tx_losses_db - pointing_loss_db, "Effective EIRP")
+
+
 def calculate_eirp(tx_power_watts: float, tx_antenna_gain_dbi: float) -> float:
     """Calculate Effective Isotropic Radiated Power (EIRP) in dBW."""
-    gain = _finite(tx_antenna_gain_dbi, "Transmitter antenna gain")
-    return _finite(watts_to_dbw(tx_power_watts) + gain, "EIRP")
+    return calculate_effective_eirp(watts_to_dbw(tx_power_watts), tx_antenna_gain_dbi)
 
 
 def _received_power(
@@ -61,11 +116,19 @@ def _received_power(
     frequency_hz: float,
     slant_range_m: float,
     additional_losses_db: float,
+    *,
+    tx_losses_db: float,
+    pointing_loss_db: float,
 ) -> dict[str, float]:
     if _finite(additional_losses_db, "Additional losses") < 0:
         raise ValueError("Additional losses cannot be negative.")
 
-    eirp_dbw = calculate_eirp(tx_power_watts, tx_antenna_gain_dbi)
+    eirp_dbw = calculate_effective_eirp(
+        watts_to_dbw(tx_power_watts),
+        tx_antenna_gain_dbi,
+        tx_losses_db,
+        pointing_loss_db,
+    )
     fspl_db = calculate_fspl(frequency_hz, slant_range_m)
     total_losses_db = _finite(fspl_db + additional_losses_db, "Total losses")
     rx_gain = _finite(rx_antenna_gain_dbi, "Receiver antenna gain")
@@ -86,8 +149,14 @@ def calculate_received_power(
     frequency_hz: float,
     slant_range_m: float,
     additional_losses_db: float = 0.0,
+    *,
+    tx_losses_db: float = 0.0,
+    pointing_loss_db: float = 0.0,
 ) -> dict[str, float]:
-    """Return the link budget rounded to two decimal places."""
+    """Return the rounded link budget with transmit losses applied to EIRP.
+
+    Total losses reports FSPL and additional path losses.
+    """
     metrics = _received_power(
         tx_power_watts,
         tx_antenna_gain_dbi,
@@ -95,6 +164,8 @@ def calculate_received_power(
         frequency_hz,
         slant_range_m,
         additional_losses_db,
+        tx_losses_db=tx_losses_db,
+        pointing_loss_db=pointing_loss_db,
     )
     return {key: round(value, 2) for key, value in metrics.items()}
 
@@ -149,8 +220,11 @@ def evaluate_link_budget(
     bit_rate_bps: float,
     required_eb_n0_db: float,
     additional_losses_db: float = 0.0,
+    *,
+    tx_losses_db: float = 0.0,
+    pointing_loss_db: float = 0.0,
 ) -> dict[str, float | bool | str]:
-    """Execute complete end-to-end satellite link performance assessment."""
+    """Assess link performance using EIRP after transmitter and pointing losses."""
     rx_summary = _received_power(
         tx_power_watts=tx_power_watts,
         tx_antenna_gain_dbi=tx_antenna_gain_dbi,
@@ -158,6 +232,8 @@ def evaluate_link_budget(
         frequency_hz=frequency_hz,
         slant_range_m=slant_range_m,
         additional_losses_db=additional_losses_db,
+        tx_losses_db=tx_losses_db,
+        pointing_loss_db=pointing_loss_db,
     )
 
     noise_summary = calculate_thermal_noise(
@@ -200,6 +276,9 @@ def calculate_distance_sensitivity(
     max_slant_range_m: float,
     num_points: int = 50,
     additional_losses_db: float = 0.0,
+    *,
+    tx_losses_db: float = 0.0,
+    pointing_loss_db: float = 0.0,
 ) -> dict[str, list[float]]:
     """Evaluate received power and link margin across a range of slant distances."""
     _positive(min_slant_range_m, "Minimum slant range")
@@ -227,6 +306,8 @@ def calculate_distance_sensitivity(
             bit_rate_bps=bit_rate_bps,
             required_eb_n0_db=required_eb_n0_db,
             additional_losses_db=additional_losses_db,
+            tx_losses_db=tx_losses_db,
+            pointing_loss_db=pointing_loss_db,
         )
         ranges_km.append(round(d_m / 1000.0, 2))
         received_powers_dbm.append(res["received_power_dbm"])

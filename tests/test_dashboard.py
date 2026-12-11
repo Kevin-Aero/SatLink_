@@ -19,15 +19,32 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 4
+    assert len(dashboard.tabs) == 5
+    assert dashboard.tabs[4].label == "📡 Antenna Analysis"
+    assert metric(dashboard, "Antenna Gain").endswith(" dBi")
+    assert metric(dashboard, "Half-Power Beamwidth").endswith(" degrees")
+    assert metric(dashboard, "Pointing Loss").endswith(" dB")
+    assert metric(dashboard, "Effective EIRP").endswith(" dBW")
     assert metric(dashboard, "EIRP") == "N/A"
     assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
     assert metric(dashboard, "Link Margin") == "43.70 dB"
     assert metric(dashboard, "Zenith Slant Range") == "500.00 km"
 
     specs = [json.loads(chart.proto.spec) for chart in dashboard.get("plotly_chart")]
-    assert len(specs) == 7
-    power, waterfall, frequency, margin, comparison, fspl, orbit = specs
+    assert len(specs) == 10
+
+    (
+        power,
+        waterfall,
+        frequency,
+        margin,
+        comparison,
+        fspl,
+        orbit,
+        gain,
+        beamwidth,
+        pointing
+    ) = specs
     assert power["data"][0]["y"][0] == pytest.approx(-60.28, abs=0.01)
     assert sum(waterfall["data"][0]["y"]) == pytest.approx(-60.28, abs=0.01)
     assert frequency["data"][1]["x"] == [2.2]
@@ -55,13 +72,39 @@ def test_validated_calculation_clears_stale_results(dashboard):
     assert not dashboard.exception
 
 
+
 def test_invalid_mission_does_not_produce_link_quality(dashboard):
-    dashboard.sidebar.number_input[1].set_value(400.0).run()
+
+    slant_range_input = next(
+        item
+        for item in dashboard.sidebar.number_input
+        if item.label == "Satellite Slant Range (km)"
+    )
+
+    slant_range_input.set_value(400.0).run()
+
+    print("SIDEBAR INPUTS:")
+    for item in dashboard.sidebar.number_input:
+        print(item.label, item.value)
+
+    print("ERROR MESSAGES:")
+    for item in dashboard.error:
+        print(item.value)
+
+    print("WARNING MESSAGES:")
+    for item in dashboard.warning:
+        print(item.value)
+
     assert any(
         "Slant range must be finite and at least" in item.value
         for item in dashboard.error
     )
-    assert all(item.label != "Link Margin" for item in dashboard.metric)
+
+    assert all(
+        item.label != "Link Margin"
+        for item in dashboard.metric
+    )
+
     assert not dashboard.exception
 
 
@@ -69,7 +112,7 @@ def test_invalid_comparison_keeps_main_analysis_available(dashboard):
     dashboard.number_input(key="a_frequency").set_value(0.0).run()
     assert any("Mission A: Frequency" in item.value for item in dashboard.error)
     assert metric(dashboard, "Thermal Noise Power") == "-113.98 dBm"
-    assert len(dashboard.get("plotly_chart")) == 5
+    assert len(dashboard.get("plotly_chart")) == 8
     assert not dashboard.exception
 
 
@@ -97,4 +140,93 @@ def test_geo_validation_and_minimum_elevation(dashboard):
     dashboard.number_input(key="minimum_elevation").set_value(90.0)
     dashboard.run()
     assert metric(dashboard, "Slant Range at Minimum Elevation") == "35786.00 km"
+    assert not dashboard.exception
+
+
+def test_calculated_antenna_gain_integration(dashboard):
+    manual_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    dashboard.radio(
+        key="antenna_gain_source"
+    ).set_value(
+        "Calculated Parabolic Antenna Gain"
+    ).run()
+
+    calculated_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    assert calculated_margin > manual_margin
+    assert not dashboard.exception
+
+
+def test_diameter_affects_link_margin(dashboard):
+    dashboard.radio(
+        key="antenna_gain_source"
+    ).set_value(
+        "Calculated Parabolic Antenna Gain"
+    ).run()
+
+    initial_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    dashboard.number_input(
+        key="antenna_diameter"
+    ).set_value(2.0).run()
+
+    updated_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    assert updated_margin > initial_margin
+    assert not dashboard.exception
+
+
+def test_pointing_error_affects_link_margin(dashboard):
+    dashboard.radio(
+        key="antenna_gain_source"
+    ).set_value(
+        "Calculated Parabolic Antenna Gain"
+    ).run()
+
+    initial_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    dashboard.number_input(
+        key="antenna_pointing_error"
+    ).set_value(2.0).run()
+
+    updated_margin = float(
+        metric(dashboard, "Link Margin").split()[0]
+    )
+
+    assert updated_margin < initial_margin
+    assert not dashboard.exception
+
+
+def test_manual_gain_mode_restored(dashboard):
+    original_margin = metric(dashboard, "Link Margin")
+
+    selector = dashboard.radio(
+        key="antenna_gain_source"
+    )
+
+    selector.set_value(
+        "Calculated Parabolic Antenna Gain"
+    ).run()
+
+    dashboard.radio(
+        key="antenna_gain_source"
+    ).set_value(
+        "Manual Antenna Gain"
+    ).run()
+
+    assert metric(
+        dashboard, "Link Margin"
+    ) == original_margin
+
     assert not dashboard.exception
