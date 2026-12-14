@@ -43,10 +43,10 @@ def _geocentric_from_teme(timestamps, positions_km, velocities_km_s) -> Geocentr
     )
 
 
-def propagate_orbit(
-    tle: TLE, start_utc: datetime, duration: timedelta, time_step: timedelta
-) -> list[OrbitSample]:
-    """Sample SGP4 at the start, on the regular grid, and at the exact end."""
+def simulation_timestamps(
+    start_utc: datetime, duration: timedelta, time_step: timedelta, *, max_samples: int | None = None
+) -> tuple[datetime, ...]:
+    """Build a UTC timeline with an exact endpoint and an optional allocation limit."""
     if start_utc.utcoffset() is None:
         raise ValueError("Simulation start must be a timezone-aware datetime.")
     if duration < timedelta(0):
@@ -61,23 +61,29 @@ def propagate_orbit(
         raise ValueError(
             "Simulation end is outside the supported datetime range."
         ) from error
-    timestamps = [start + i * time_step for i in range(duration // time_step + 1)]
-    if timestamps[-1] != end:
-        timestamps.append(end)
+    steps, remainder = divmod(duration, time_step)
+    count = steps + 1 + bool(remainder)
+    if max_samples is not None and (type(max_samples) is not int or max_samples < 1):
+        raise ValueError("Maximum samples must be a positive integer.")
+    if max_samples is not None and count > max_samples:
+        raise ValueError(f"Simulation needs {count} samples, exceeding the limit of {max_samples}.")
+    regular = tuple(start + i * time_step for i in range(steps + 1))
+    return (*regular, end) if remainder else regular
 
-    julian_dates = np.asarray(
-        [
-            jday(
-                t.year, t.month, t.day, t.hour, t.minute, t.second + t.microsecond / 1e6
-            )
-            for t in timestamps
-        ]
-    )
+
+def _julian_dates(timestamps: tuple[datetime, ...]) -> tuple[np.ndarray, np.ndarray]:
+    dates = np.asarray([
+        jday(t.year, t.month, t.day, t.hour, t.minute, t.second + t.microsecond / 1e6)
+        for t in timestamps
+    ])
+    return np.ascontiguousarray(dates[:, 0]), np.ascontiguousarray(dates[:, 1])
+
+
+def _propagate_timeline(
+    tle: TLE, timestamps: tuple[datetime, ...], dates: tuple[np.ndarray, np.ndarray]
+) -> list[OrbitSample]:
     satellite = Satrec.twoline2rv(tle.line1, tle.line2, WGS72)
-    codes, positions, velocities = satellite.sgp4_array(
-        np.ascontiguousarray(julian_dates[:, 0]),
-        np.ascontiguousarray(julian_dates[:, 1]),
-    )
+    codes, positions, velocities = satellite.sgp4_array(*dates)
 
     # SGP4 vectors stay in their native frame. Only the geographic conversion
     # uses Skyfield's TEME → GCRS → ITRS rotation before applying WGS84.
@@ -118,3 +124,11 @@ def propagate_orbit(
             )
         )
     return samples
+
+
+def propagate_orbit(
+    tle: TLE, start_utc: datetime, duration: timedelta, time_step: timedelta
+) -> list[OrbitSample]:
+    """Sample SGP4 at the start, on the regular grid, and at the exact end."""
+    timestamps = simulation_timestamps(start_utc, duration, time_step)
+    return _propagate_timeline(tle, timestamps, _julian_dates(timestamps))
