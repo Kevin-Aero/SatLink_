@@ -57,6 +57,7 @@ The satellite position starts in Earth-centred TEME. Skyfield rotates it into GC
 | `azimuth_deg` | Bearing in degrees, clockwise from true north |
 | `elevation_deg` | Geometric angle above the local horizon in degrees |
 | `slant_range_km` | Straight-line station-to-satellite distance in kilometres |
+| `range_rate_km_s` | Analytical slant range rate in km/s, positive for increasing distance. See [Doppler analysis](doppler_analysis.md). |
 | `is_visible` | True when geometric elevation is greater than or equal to the station mask |
 | `error_code`, `error_message` | Propagation status carried through from Day 6 |
 

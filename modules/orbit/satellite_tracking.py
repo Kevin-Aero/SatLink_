@@ -27,6 +27,7 @@ class TrackingSample:
     is_visible: bool | None
     error_code: int
     error_message: str | None = None
+    range_rate_km_s: float | None = None
 
 
 def track_orbit_samples(
@@ -51,7 +52,17 @@ def track_orbit_samples(
         azimuth = np.degrees(np.arctan2(east, north)) % 360.0
         elevation = np.degrees(np.arctan2(up, horizontal))
         slant_range = np.hypot(horizontal, up)
-        measurements = zip(east, north, up, azimuth, elevation, slant_range)
+        # The GCRS relative velocity includes the rotating observer's velocity.
+        projection = np.sum(relative.xyz.km * relative.velocity.km_per_s, axis=0)
+        radial_rate = np.divide(
+            projection,
+            slant_range,
+            out=np.full_like(slant_range, np.nan),
+            where=slant_range > 0,
+        )
+        measurements = zip(
+            east, north, up, azimuth, elevation, slant_range, radial_rate
+        )
 
     result = []
     for sample in ordered_samples:
@@ -69,7 +80,7 @@ def track_orbit_samples(
                 )
             )
             continue
-        east, north, up, azimuth, elevation, slant_range = map(
+        east, north, up, azimuth, elevation, slant_range, radial_rate = map(
             float, next(measurements)
         )
         result.append(
@@ -81,6 +92,7 @@ def track_orbit_samples(
                 slant_range_km=slant_range,
                 is_visible=elevation >= station.min_elevation_deg,
                 error_code=0,
+                range_rate_km_s=radial_rate if np.isfinite(radial_rate) else None,
             )
         )
     return result
