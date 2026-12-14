@@ -128,6 +128,28 @@ def _budget_at_rate(
     return replace(sample, **{direction: replace(budget, metrics=adjusted_metrics)})
 
 
+def interpolate_payload_rate(
+    left: ThroughputSample, right: ThroughputSample, timestamp: datetime
+) -> float:
+    """Interpolate the configured payload rate within a usable contact segment."""
+    span = (right.timestamp_utc - left.timestamp_utc).total_seconds()
+    fraction = (timestamp - left.timestamp_utc).total_seconds() / span if span else 0.0
+    return (
+        (1 - fraction) * left.configured_rates.payload_bit_rate_bps
+        + fraction * right.configured_rates.payload_bit_rate_bps
+    )
+
+
+def integrate_payload_segment(
+    left: ThroughputSample, right: ThroughputSample, start: datetime, end: datetime
+) -> tuple[float, float]:
+    """Return bits and peak payload rate for a contact inside one sample pair."""
+    start_rate = interpolate_payload_rate(left, right, start)
+    end_rate = interpolate_payload_rate(left, right, end)
+    bits = (start_rate / 2 + end_rate / 2) * (end - start).total_seconds()
+    return bits, max(start_rate, end_rate)
+
+
 def _integrate_windows(
     samples: tuple[ThroughputSample, ...], windows: tuple[CommunicationWindow, ...]
 ) -> Iterator[tuple[int, float, float]]:
@@ -140,15 +162,8 @@ def _integrate_windows(
             left, right = samples[index : index + 2]
             start = max(window.start_utc, left.timestamp_utc)
             end = min(window.end_utc, right.timestamp_utc)
-            interval = (right.timestamp_utc - left.timestamp_utc).total_seconds()
-            left_rate = left.configured_rates.payload_bit_rate_bps
-            right_rate = right.configured_rates.payload_bit_rate_bps
-            first = (start - left.timestamp_utc).total_seconds() / interval
-            last = (end - left.timestamp_utc).total_seconds() / interval
-            start_rate = (1 - first) * left_rate + first * right_rate
-            end_rate = (1 - last) * left_rate + last * right_rate
-            bits = (start_rate / 2 + end_rate / 2) * (end - start).total_seconds()
-            yield window.pass_id, bits, max(start_rate, end_rate)
+            bits, peak_rate = integrate_payload_segment(left, right, start, end)
+            yield window.pass_id, bits, peak_rate
             if right.timestamp_utc > window.end_utc:
                 break
             index += 1
