@@ -32,6 +32,17 @@ def _timescale():
     return load.timescale(builtin=True)
 
 
+def _geocentric_from_teme(timestamps, positions_km, velocities_km_s) -> Geocentric:
+    """Convert batches of native SGP4 vectors to GCRS at their UTC epochs."""
+    times = _timescale().from_datetimes(timestamps)
+    return Geocentric.from_time_and_frame_vectors(
+        times,
+        TEME,
+        Distance(km=np.asarray(positions_km).T),
+        Velocity(km_per_s=np.asarray(velocities_km_s).T),
+    )
+
+
 def propagate_orbit(
     tle: TLE, start_utc: datetime, duration: timedelta, time_step: timedelta
 ) -> list[OrbitSample]:
@@ -74,14 +85,10 @@ def propagate_orbit(
     valid = (codes == 0) & finite
     geographic = iter(())
     if valid.any():
-        times = _timescale().from_datetimes(
-            [timestamps[i] for i in np.flatnonzero(valid)]
-        )
-        geocentric = Geocentric.from_time_and_frame_vectors(
-            times,
-            TEME,
-            Distance(km=positions[valid].T),
-            Velocity(km_per_s=velocities[valid].T),
+        geocentric = _geocentric_from_teme(
+            [timestamps[i] for i in np.flatnonzero(valid)],
+            positions[valid],
+            velocities[valid],
         )
         latitudes, longitudes = wgs84.latlon_of(geocentric)
         geographic = zip(latitudes.degrees, longitudes.degrees)
