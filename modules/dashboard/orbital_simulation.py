@@ -127,6 +127,24 @@ def render_orbital_simulation():
             st.error(f"Invalid TLE: {error}")
 
     
+    # Share validated satellite configuration
+    # with the other dashboard tabs.
+
+    if tle is not None:
+
+        st.session_state["shared_satellite_config"] = {
+            "name": satellite_name,
+            "line1": tle.line1,
+            "line2": tle.line2
+        }
+
+    else:
+
+        st.session_state.pop(
+            "shared_satellite_config", None
+        )
+
+
     # ==========================================
     # SIMULATION CONTROLS
     # ==========================================
