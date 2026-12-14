@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 6
+    assert len(dashboard.tabs) == 7
+    assert dashboard.tabs[6].label == "📡 Ground Station Tracking"
     assert dashboard.tabs[5].label == "🛰️ Orbital Simulation"
     assert dashboard.tabs[4].label == "📡 Antenna Analysis"
     assert metric(dashboard, "Antenna Gain").endswith(" dBi")
@@ -264,7 +265,7 @@ def test_orbital_simulation_ground_track(dashboard):
 
     assert len(
         dashboard.get("plotly_chart")
-    ) == 11
+    ) == 16
 
     assert not dashboard.exception
 
@@ -328,7 +329,7 @@ def test_simulation_clears_stale_results(dashboard):
 
     assert len(
         dashboard.get("plotly_chart")
-    ) == 11
+    ) == 16
 
     dashboard.select_slider(
         key="simulation_time_step"
