@@ -18,6 +18,7 @@ from modules.orbit.ground_station import GroundStation
 from modules.orbit.satellite_tracking import TrackingSample, track_satellite
 from modules.orbit.tle_parser import TLE
 from modules.propagation import UnsupportedPropagation
+from modules.propagation.propagation_model import PropagationLoss, PropagationModel
 
 ObservationModel = Callable[[TrackingSample, float], float]
 
@@ -94,6 +95,7 @@ class LinkConfig:
     required_eb_n0_db: float
     additional_losses_db: float | ObservationModel = 0.0
     atmospheric_loss: ObservationModel | None = None
+    propagation_model: PropagationModel | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -112,6 +114,10 @@ class LinkConfig:
             _nonnegative(self.additional_losses_db, "Additional loss")
         if self.atmospheric_loss is not None and not callable(self.atmospheric_loss):
             raise ValueError("Atmospheric loss must be callable.")
+        if self.propagation_model is not None and (
+            self.atmospheric_loss is not None or self.additional_losses_db != 0.0
+        ):
+            raise ValueError("Configure propagation losses through the propagation model or the legacy inputs.")
 
 
 class LinkStatus(StrEnum):
@@ -157,6 +163,7 @@ class DirectionSample:
     tx_gain_dbi: float | None = None
     rx_gain_dbi: float | None = None
     error_message: str | None = None
+    propagation: PropagationLoss | None = None
 
     @property
     def meets_margin(self) -> bool | None:
@@ -254,16 +261,26 @@ class _PreparedLink:
         frequency = config.frequency_hz
         tx_fixed, tx_modeled = self.tx.pointing_losses(sample, frequency)
         rx_fixed, rx_modeled = self.rx.pointing_losses(sample, frequency)
-        additional = _nonnegative(
-            _model_value(config.additional_losses_db, sample, frequency),
-            "Additional loss",
-        )
+        propagation = None
         try:
-            atmospheric = (
-                _nonnegative(config.atmospheric_loss(sample, frequency), "Atmospheric loss")
-                if config.atmospheric_loss is not None
-                else 0.0
-            )
+            if config.propagation_model is not None:
+                propagation = config.propagation_model.evaluate(
+                    frequency, slant_range_m, sample.elevation_deg
+                )
+                additional = propagation.additional_db
+                atmospheric = propagation.gaseous_db
+                excess_loss = propagation.excess_loss_db
+            else:
+                additional = _nonnegative(
+                    _model_value(config.additional_losses_db, sample, frequency),
+                    "Additional loss",
+                )
+                atmospheric = (
+                    _nonnegative(config.atmospheric_loss(sample, frequency), "Atmospheric loss")
+                    if config.atmospheric_loss is not None
+                    else 0.0
+                )
+                excess_loss = additional + atmospheric
         except UnsupportedPropagation as exc:
             return DirectionSample(geometry_status or LinkStatus.INVALID, error_message=str(exc))
         tx_pointing = tx_fixed + tx_modeled
@@ -289,11 +306,7 @@ class _PreparedLink:
             bandwidth_hz=config.bandwidth_hz,
             bit_rate_bps=config.bit_rate_bps,
             required_eb_n0_db=config.required_eb_n0_db,
-            additional_losses_db=rx_cable
-            + rx_fixed
-            + rx_modeled
-            + additional
-            + atmospheric,
+            additional_losses_db=rx_cable + rx_fixed + rx_modeled + excess_loss,
             tx_losses_db=tx_cable,
             pointing_loss_db=tx_pointing,
         )
@@ -311,7 +324,7 @@ class _PreparedLink:
                 else LinkStatus.INSUFFICIENT_MARGIN
             )
         return DirectionSample(
-            status, metrics, losses, self.tx.gain_dbi, self.rx.gain_dbi
+            status, metrics, losses, self.tx.gain_dbi, self.rx.gain_dbi, propagation=propagation
         )
 
 
