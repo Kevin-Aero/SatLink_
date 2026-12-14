@@ -17,6 +17,7 @@ from modules.calculations.link_budget import (
 from modules.orbit.ground_station import GroundStation
 from modules.orbit.satellite_tracking import TrackingSample, track_satellite
 from modules.orbit.tle_parser import TLE
+from modules.propagation import UnsupportedPropagation
 
 ObservationModel = Callable[[TrackingSample, float], float]
 
@@ -155,6 +156,7 @@ class DirectionSample:
     losses: LossBreakdown | None = None
     tx_gain_dbi: float | None = None
     rx_gain_dbi: float | None = None
+    error_message: str | None = None
 
     @property
     def meets_margin(self) -> bool | None:
@@ -186,8 +188,9 @@ class PassDirectionStatistics:
     available_duration_seconds: float
 
     @property
-    def worst_case_margin_db(self) -> float:
-        return self.metrics["link_margin_db"].minimum
+    def worst_case_margin_db(self) -> float | None:
+        margin = self.metrics.get("link_margin_db")
+        return margin.minimum if margin is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,11 +258,14 @@ class _PreparedLink:
             _model_value(config.additional_losses_db, sample, frequency),
             "Additional loss",
         )
-        atmospheric = (
-            _nonnegative(config.atmospheric_loss(sample, frequency), "Atmospheric loss")
-            if config.atmospheric_loss is not None
-            else 0.0
-        )
+        try:
+            atmospheric = (
+                _nonnegative(config.atmospheric_loss(sample, frequency), "Atmospheric loss")
+                if config.atmospheric_loss is not None
+                else 0.0
+            )
+        except UnsupportedPropagation as exc:
+            return DirectionSample(geometry_status or LinkStatus.INVALID, error_message=str(exc))
         tx_pointing = tx_fixed + tx_modeled
         rx_cable = self.rx.antenna.cable_loss_db
         tx_cable = self.tx.antenna.cable_loss_db
@@ -370,15 +376,18 @@ def _direction_statistics(
     samples: list[LinkBudgetSample], directions: list[DirectionSample]
 ) -> PassDirectionStatistics:
     metrics = [direction.metrics for direction in directions]
+    valid_metrics = [metric for metric in metrics if metric is not None]
     return PassDirectionStatistics(
         metrics={
-            item.name: _statistics(getattr(row, item.name) for row in metrics)
+            item.name: _statistics(getattr(row, item.name) for row in valid_metrics)
             for item in fields(LinkMetrics)
+            if valid_metrics
         },
         available_duration_seconds=sum(
             (right.timestamp_utc - left.timestamp_utc).total_seconds()
             * _available_fraction(a.link_margin_db, b.link_margin_db)
             for (left, right), (a, b) in zip(pairwise(samples), pairwise(metrics))
+            if a is not None and b is not None
         ),
     )
 
