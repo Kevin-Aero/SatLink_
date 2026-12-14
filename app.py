@@ -10,6 +10,9 @@ from modules.dashboard.orbital_simulation import (
     render_orbital_simulation
 )
 from modules.dashboard.tracking import render_tracking
+from modules.dashboard.pass_prediction import (
+    render_pass_prediction
+)
 
 
 def main():
@@ -34,7 +37,8 @@ def main():
         orbit_tab,
         antenna_tab,
         simulation_tab,
-        tracking_tab
+        tracking_tab,
+        prediction_tab
     ) = st.tabs([
         "🛰️ Mission Configuration",
         "📊 Link Budget Analysis",
@@ -42,7 +46,8 @@ def main():
         "🌍 Orbit & Ground Station",
         "📡 Antenna Analysis",
         "🛰️ Orbital Simulation",
-        "📡 Ground Station Tracking"
+        "📡 Ground Station Tracking",
+        "🛰️ Pass Prediction"
     ])
 
     with antenna_tab:
@@ -67,6 +72,9 @@ def main():
 
     with tracking_tab:
         render_tracking()
+
+    with prediction_tab:
+        render_pass_prediction()
 
 
 if __name__ == "__main__":
