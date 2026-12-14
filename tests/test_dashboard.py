@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 8
+    assert len(dashboard.tabs) == 9
+    assert dashboard.tabs[8].label == "📡 Doppler Analysis"
     assert dashboard.tabs[7].label == "🛰️ Pass Prediction"
     assert dashboard.tabs[6].label == "📡 Ground Station Tracking"
     assert dashboard.tabs[5].label == "🛰️ Orbital Simulation"
@@ -547,6 +548,302 @@ def test_invalid_tle_prevents_prediction(dashboard):
     assert not any(
         button.key == "run_pass_prediction"
         for button in dashboard.button
+    )
+
+    assert not dashboard.exception
+
+def test_doppler_default_frequency_controls(dashboard):
+
+    assert dashboard.selectbox(
+        key="doppler_frequency_unit"
+    ).value == "GHz"
+
+    assert metric(
+        dashboard, "Nominal Uplink Frequency"
+    ) == "2.050000 GHz"
+
+    assert metric(
+        dashboard, "Nominal Downlink Frequency"
+    ) == "2.200000 GHz"
+
+    assert dashboard.number_input(
+        key="doppler_receiver_tolerance"
+    ).value == 25.0
+
+    assert not dashboard.exception
+
+
+def test_doppler_frequency_unit_conversion(dashboard):
+
+    dashboard.selectbox(
+        key="doppler_frequency_unit"
+    ).set_value("MHz").run()
+
+    assert dashboard.number_input(
+        key="doppler_uplink_input_MHz"
+    ).value == 2050.0
+
+    assert dashboard.number_input(
+        key="doppler_downlink_input_MHz"
+    ).value == 2200.0
+
+    assert metric(
+        dashboard, "Nominal Downlink Frequency"
+    ) == "2.200000 GHz"
+
+    assert not dashboard.exception
+
+
+def test_doppler_requires_prediction(dashboard):
+
+    assert not any(
+        item.key == "doppler_selected_pass"
+        for item in dashboard.selectbox
+    )
+
+    assert any(
+        "Run a prediction in the Pass Prediction"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_analysis_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert int(
+        metric(dashboard, "Valid Doppler Samples")
+    ) > 0
+
+    assert metric(
+        dashboard, "Maximum Absolute Range Rate"
+    ).endswith(" km/s")
+
+    assert metric(
+        dashboard, "Maximum Absolute Uplink Shift"
+    ).endswith(" kHz")
+
+    assert metric(
+        dashboard, "Maximum Absolute Downlink Shift"
+    ).endswith(" kHz")
+
+    assert not dashboard.exception
+
+
+def test_doppler_frequency_scaling(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_shift = float(
+        metric(
+            dashboard,
+            "Maximum Absolute Downlink Shift"
+        ).split()[0]
+    )
+
+    initial_range_rate = metric(
+        dashboard, "Maximum Absolute Range Rate"
+    )
+
+    dashboard.number_input(
+        key="doppler_downlink_input_GHz"
+    ).set_value(4.4).run(timeout=120)
+
+    updated_shift = float(
+        metric(
+            dashboard,
+            "Maximum Absolute Downlink Shift"
+        ).split()[0]
+    )
+
+    assert updated_shift == pytest.approx(
+        2 * initial_shift, abs=0.003
+    )
+
+    assert metric(
+        dashboard, "Maximum Absolute Range Rate"
+    ) == initial_range_rate
+
+    assert not dashboard.exception
+
+
+def test_doppler_sign_conventions(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    range_spec = next(
+        spec for spec in specs
+        if spec.get("layout", {})
+        .get("title", {})
+        .get("text") == "Range Rate vs. Time"
+    )
+
+    shift_spec = next(
+        spec for spec in specs
+        if spec.get("layout", {})
+        .get("title", {})
+        .get("text") ==
+        "Uplink and Downlink Doppler Shift vs. Time"
+    )
+
+    rates = next(
+        trace["y"]
+        for trace in range_spec["data"]
+        if trace["name"] == "Relative Range Rate"
+    )
+
+    shifts = shift_spec["data"][1]["y"]
+
+    assert len(rates) == len(shifts)
+
+    for rate, shift in zip(rates, shifts):
+
+        if rate is None or shift is None:
+            continue
+
+        expected_shift = (
+            -rate * 1000 * 2.2e9
+            / 299792458 / 1000
+        )
+
+        assert shift == pytest.approx(
+            expected_shift, abs=0.000001
+        )
+
+    assert not dashboard.exception
+
+
+def test_doppler_compensation_consistency(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    nominal = float(
+        metric(
+            dashboard,
+            "Nominal Carrier Frequency"
+        ).split()[0]
+    )
+
+    received = float(
+        metric(
+            dashboard,
+            "Predicted Received Frequency"
+        ).split()[0]
+    )
+
+    correction = float(
+        metric(
+            dashboard,
+            "Required Receiver Tuning"
+        ).split()[0]
+    )
+
+    assert received == pytest.approx(
+        nominal + correction / 1000,
+        abs=0.000002
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_graphs(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    assert "Range Rate vs. Time" in titles
+
+    assert (
+        "Uplink and Downlink Doppler Shift vs. Time"
+        in titles
+    )
+
+    assert (
+        "Downlink Received Frequency vs. Time"
+        in titles
+    )
+
+    assert (
+        "Downlink Receiver Tuning Correction"
+        in titles
+    )
+
+    assert "Doppler Rate vs. Time" in titles
+
+    assert not dashboard.exception
+
+
+def test_doppler_no_passes(dashboard):
+
+    dashboard.number_input(
+        key="minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        "available for Doppler analysis"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not any(
+        item.label == "Maximum Absolute Downlink Shift"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_clears_stale_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        item.label == "Valid Doppler Samples"
+        for item in dashboard.metric
+    )
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(2).run()
+
+    assert not any(
+        item.label == "Valid Doppler Samples"
+        for item in dashboard.metric
     )
 
     assert not dashboard.exception
