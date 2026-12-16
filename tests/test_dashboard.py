@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 7
+    assert len(dashboard.tabs) == 8
+    assert dashboard.tabs[7].label == "🛰️ Pass Prediction"
     assert dashboard.tabs[6].label == "📡 Ground Station Tracking"
     assert dashboard.tabs[5].label == "🛰️ Orbital Simulation"
     assert dashboard.tabs[4].label == "📡 Antenna Analysis"
@@ -369,5 +370,183 @@ def test_ground_track_longitude_crossings(dashboard):
     ):
         if previous is not None and current is not None:
             assert abs(current - previous) <= 180
+
+    assert not dashboard.exception
+
+def test_pass_prediction_default_controls(dashboard):
+
+    assert dashboard.slider(
+        key="prediction_duration_days"
+    ).value == 1
+
+    assert dashboard.select_slider(
+        key="prediction_resolution"
+    ).value == 30
+
+    assert metric(
+        dashboard, "Estimated Initial Samples"
+    ) == "2881"
+
+    assert not dashboard.exception
+
+
+def test_prediction_sample_limit(dashboard):
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(7)
+
+    dashboard.select_slider(
+        key="prediction_resolution"
+    ).set_value(10)
+
+    dashboard.run()
+
+    assert dashboard.button(
+        key="run_pass_prediction"
+    ).disabled
+
+    assert any(
+        "25,000-sample limit" in item.value
+        for item in dashboard.error
+    )
+
+    assert not dashboard.exception
+
+
+def test_pass_prediction_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    total_passes = int(
+        metric(dashboard, "Total Predicted Passes")
+    )
+
+    assert total_passes > 0
+
+    assert int(
+        metric(dashboard, "Scheduled Passes")
+    ) == total_passes
+
+    availability = float(
+        metric(
+            dashboard, "Geometric Availability"
+        ).replace("%", "")
+    )
+
+    assert 0 <= availability <= 100
+
+    assert not dashboard.exception
+
+
+def test_pass_prediction_graphs(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    assert "Pass Elevation vs. Time" in titles
+    assert "Pass Azimuth vs. Time" in titles
+    assert "Pass Slant Range vs. Time" in titles
+    assert "Individual Pass Ground Track" in titles
+    assert "Individual Pass Polar Sky Plot" in titles
+    assert "Geometric Contact Availability" in titles
+
+    assert any(
+        "Contact Windows" in title
+        for title in titles
+    )
+
+    assert not dashboard.exception
+
+
+def test_no_pass_prediction(dashboard):
+
+    dashboard.number_input(
+        key="minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert metric(
+        dashboard, "Total Predicted Passes"
+    ) == "0"
+
+    assert metric(
+        dashboard, "Geometric Availability"
+    ) == "0.00%"
+
+    assert metric(
+        dashboard, "Average Pass Duration"
+    ) == "N/A"
+
+    assert metric(
+        dashboard, "Cumulative Contact Duration"
+    ) == "0.00 min"
+
+    assert not dashboard.exception
+
+
+def test_prediction_clears_stale_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        item.label == "Total Predicted Passes"
+        for item in dashboard.metric
+    )
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(2).run()
+
+    assert not any(
+        item.label == "Total Predicted Passes"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_invalid_tle_prevents_prediction(dashboard):
+
+    dashboard.selectbox(
+        key="simulation_satellite_source"
+    ).set_value(
+        "Custom Satellite (Manual TLE)"
+    ).run()
+
+    dashboard.text_area(
+        key="simulation_tle_line1"
+    ).set_value("Invalid TLE")
+
+    dashboard.text_area(
+        key="simulation_tle_line2"
+    ).set_value("Invalid TLE")
+
+    dashboard.run()
+
+    assert not any(
+        button.key == "run_pass_prediction"
+        for button in dashboard.button
+    )
 
     assert not dashboard.exception
