@@ -72,6 +72,13 @@ def render_orbit():
         step=0.01,
         key="ground_longitude",
     )
+    st.number_input(
+        "Ground Station Altitude (m)",
+        value=0.0,
+        step=10.0,
+        key="ground_station_altitude",
+        help="Height in metres above the WGS84 ellipsoid."
+    )
     min_elevation = st.number_input(
         "Minimum Elevation Angle (degrees)",
         0.0,
