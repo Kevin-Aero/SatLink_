@@ -6,6 +6,14 @@ from modules.dashboard.comparison import render_comparison
 from modules.dashboard.mission import read_mission, render_mission
 from modules.dashboard.orbit import render_orbit
 from modules.dashboard.antenna import render_antenna
+from modules.dashboard.orbital_simulation import (
+    render_orbital_simulation
+)
+from modules.dashboard.tracking import render_tracking
+from modules.dashboard.pass_prediction import (
+    render_pass_prediction
+)
+from modules.dashboard.doppler import render_doppler
 
 
 def main():
@@ -28,20 +36,26 @@ def main():
         analysis_tab,
         comparison_tab,
         orbit_tab,
-        antenna_tab
+        antenna_tab,
+        simulation_tab,
+        tracking_tab,
+        prediction_tab,
+        doppler_tab
     ) = st.tabs([
         "🛰️ Mission Configuration",
         "📊 Link Budget Analysis",
         "⚖️ Mission Comparison",
         "🌍 Orbit & Ground Station",
-        "📡 Antenna Analysis"
+        "📡 Antenna Analysis",
+        "🛰️ Orbital Simulation",
+        "📡 Ground Station Tracking",
+        "🛰️ Pass Prediction",
+        "📡 Doppler Analysis"
     ])
 
-    # Read antenna configuration first
     with antenna_tab:
         render_antenna()
 
-    # Read mission using updated antenna inputs
     mission = read_mission()
 
     with mission_tab:
@@ -55,6 +69,18 @@ def main():
 
     with orbit_tab:
         render_orbit()
+
+    with simulation_tab:
+        render_orbital_simulation()
+
+    with tracking_tab:
+        render_tracking()
+
+    with prediction_tab:
+        render_pass_prediction()
+
+    with doppler_tab:
+        render_doppler()
 
 
 if __name__ == "__main__":

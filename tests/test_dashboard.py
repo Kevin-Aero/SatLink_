@@ -19,7 +19,11 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 5
+    assert len(dashboard.tabs) == 9
+    assert dashboard.tabs[8].label == "📡 Doppler Analysis"
+    assert dashboard.tabs[7].label == "🛰️ Pass Prediction"
+    assert dashboard.tabs[6].label == "📡 Ground Station Tracking"
+    assert dashboard.tabs[5].label == "🛰️ Orbital Simulation"
     assert dashboard.tabs[4].label == "📡 Antenna Analysis"
     assert metric(dashboard, "Antenna Gain").endswith(" dBi")
     assert metric(dashboard, "Half-Power Beamwidth").endswith(" degrees")
@@ -228,5 +232,618 @@ def test_manual_gain_mode_restored(dashboard):
     assert metric(
         dashboard, "Link Margin"
     ) == original_margin
+
+    assert not dashboard.exception
+
+
+def test_default_orbital_information(dashboard):
+    assert metric(
+        dashboard, "Orbital Inclination"
+    ) == "51.6498°"
+
+    assert metric(
+        dashboard, "Eccentricity"
+    ) == "0.0003572"
+
+    assert metric(
+        dashboard, "Orbital Period"
+    ) == "92.91 min"
+
+    assert not dashboard.exception
+
+
+def test_orbital_simulation_ground_track(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    assert metric(
+        dashboard, "Valid Position Samples"
+    ) == "94"
+
+    assert metric(
+        dashboard, "Failed Position Samples"
+    ) == "0"
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 16
+
+    assert not dashboard.exception
+
+
+def test_invalid_custom_tle(dashboard):
+    dashboard.selectbox(
+        key="simulation_satellite_source"
+    ).set_value(
+        "Custom Satellite (Manual TLE)"
+    ).run()
+
+    dashboard.text_area(
+        key="simulation_tle_line1"
+    ).set_value("Invalid TLE")
+
+    dashboard.text_area(
+        key="simulation_tle_line2"
+    ).set_value("Invalid TLE")
+
+    dashboard.run()
+
+    assert any(
+        "Invalid TLE" in item.value
+        for item in dashboard.error
+    )
+
+    assert not any(
+        button.key == "run_orbital_simulation"
+        for button in dashboard.button
+    )
+
+    assert not dashboard.exception
+
+
+def test_simulation_duration_controls(dashboard):
+    dashboard.radio(
+        key="simulation_duration_mode"
+    ).set_value("Custom Duration").run()
+
+    dashboard.number_input(
+        key="simulation_duration_minutes"
+    ).set_value(120.0)
+
+    dashboard.select_slider(
+        key="simulation_time_step"
+    ).set_value(60)
+
+    dashboard.run()
+
+    assert metric(
+        dashboard, "Estimated Position Samples"
+    ) == "121"
+
+    assert not dashboard.exception
+
+
+def test_simulation_clears_stale_results(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 16
+
+    dashboard.select_slider(
+        key="simulation_time_step"
+    ).set_value(120).run()
+
+    assert len(
+        dashboard.get("plotly_chart")
+    ) == 10
+
+    assert not dashboard.exception
+
+
+def test_ground_track_longitude_crossings(dashboard):
+    dashboard.button(
+        key="run_orbital_simulation"
+    ).click().run()
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    ground_track = next(
+        spec for spec in specs
+        if spec["data"][0]["type"] == "scattergeo"
+    )
+
+    track = ground_track["data"][0]
+
+    assert track["connectgaps"] is False
+    assert len(ground_track["data"]) == 3
+
+    longitudes = track["lon"]
+
+    for previous, current in zip(
+        longitudes, longitudes[1:]
+    ):
+        if previous is not None and current is not None:
+            assert abs(current - previous) <= 180
+
+    assert not dashboard.exception
+
+def test_pass_prediction_default_controls(dashboard):
+
+    assert dashboard.slider(
+        key="prediction_duration_days"
+    ).value == 1
+
+    assert dashboard.select_slider(
+        key="prediction_resolution"
+    ).value == 30
+
+    assert metric(
+        dashboard, "Estimated Initial Samples"
+    ) == "2881"
+
+    assert not dashboard.exception
+
+
+def test_prediction_sample_limit(dashboard):
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(7)
+
+    dashboard.select_slider(
+        key="prediction_resolution"
+    ).set_value(10)
+
+    dashboard.run()
+
+    assert dashboard.button(
+        key="run_pass_prediction"
+    ).disabled
+
+    assert any(
+        "25,000-sample limit" in item.value
+        for item in dashboard.error
+    )
+
+    assert not dashboard.exception
+
+
+def test_pass_prediction_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    total_passes = int(
+        metric(dashboard, "Total Predicted Passes")
+    )
+
+    assert total_passes > 0
+
+    assert int(
+        metric(dashboard, "Scheduled Passes")
+    ) == total_passes
+
+    availability = float(
+        metric(
+            dashboard, "Geometric Availability"
+        ).replace("%", "")
+    )
+
+    assert 0 <= availability <= 100
+
+    assert not dashboard.exception
+
+
+def test_pass_prediction_graphs(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    assert "Pass Elevation vs. Time" in titles
+    assert "Pass Azimuth vs. Time" in titles
+    assert "Pass Slant Range vs. Time" in titles
+    assert "Individual Pass Ground Track" in titles
+    assert "Individual Pass Polar Sky Plot" in titles
+    assert "Geometric Contact Availability" in titles
+
+    assert any(
+        "Contact Windows" in title
+        for title in titles
+    )
+
+    assert not dashboard.exception
+
+
+def test_no_pass_prediction(dashboard):
+
+    dashboard.number_input(
+        key="minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert metric(
+        dashboard, "Total Predicted Passes"
+    ) == "0"
+
+    assert metric(
+        dashboard, "Geometric Availability"
+    ) == "0.00%"
+
+    assert metric(
+        dashboard, "Average Pass Duration"
+    ) == "N/A"
+
+    assert metric(
+        dashboard, "Cumulative Contact Duration"
+    ) == "0.00 min"
+
+    assert not dashboard.exception
+
+
+def test_prediction_clears_stale_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        item.label == "Total Predicted Passes"
+        for item in dashboard.metric
+    )
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(2).run()
+
+    assert not any(
+        item.label == "Total Predicted Passes"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_invalid_tle_prevents_prediction(dashboard):
+
+    dashboard.selectbox(
+        key="simulation_satellite_source"
+    ).set_value(
+        "Custom Satellite (Manual TLE)"
+    ).run()
+
+    dashboard.text_area(
+        key="simulation_tle_line1"
+    ).set_value("Invalid TLE")
+
+    dashboard.text_area(
+        key="simulation_tle_line2"
+    ).set_value("Invalid TLE")
+
+    dashboard.run()
+
+    assert not any(
+        button.key == "run_pass_prediction"
+        for button in dashboard.button
+    )
+
+    assert not dashboard.exception
+
+def test_doppler_default_frequency_controls(dashboard):
+
+    assert dashboard.selectbox(
+        key="doppler_frequency_unit"
+    ).value == "GHz"
+
+    assert metric(
+        dashboard, "Nominal Uplink Frequency"
+    ) == "2.050000 GHz"
+
+    assert metric(
+        dashboard, "Nominal Downlink Frequency"
+    ) == "2.200000 GHz"
+
+    assert dashboard.number_input(
+        key="doppler_receiver_tolerance"
+    ).value == 25.0
+
+    assert not dashboard.exception
+
+
+def test_doppler_frequency_unit_conversion(dashboard):
+
+    dashboard.selectbox(
+        key="doppler_frequency_unit"
+    ).set_value("MHz").run()
+
+    assert dashboard.number_input(
+        key="doppler_uplink_input_MHz"
+    ).value == 2050.0
+
+    assert dashboard.number_input(
+        key="doppler_downlink_input_MHz"
+    ).value == 2200.0
+
+    assert metric(
+        dashboard, "Nominal Downlink Frequency"
+    ) == "2.200000 GHz"
+
+    assert not dashboard.exception
+
+
+def test_doppler_requires_prediction(dashboard):
+
+    assert not any(
+        item.key == "doppler_selected_pass"
+        for item in dashboard.selectbox
+    )
+
+    assert any(
+        "Run a prediction in the Pass Prediction"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_analysis_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert int(
+        metric(dashboard, "Valid Doppler Samples")
+    ) > 0
+
+    assert metric(
+        dashboard, "Maximum Absolute Range Rate"
+    ).endswith(" km/s")
+
+    assert metric(
+        dashboard, "Maximum Absolute Uplink Shift"
+    ).endswith(" kHz")
+
+    assert metric(
+        dashboard, "Maximum Absolute Downlink Shift"
+    ).endswith(" kHz")
+
+    assert not dashboard.exception
+
+
+def test_doppler_frequency_scaling(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_shift = float(
+        metric(
+            dashboard,
+            "Maximum Absolute Downlink Shift"
+        ).split()[0]
+    )
+
+    initial_range_rate = metric(
+        dashboard, "Maximum Absolute Range Rate"
+    )
+
+    dashboard.number_input(
+        key="doppler_downlink_input_GHz"
+    ).set_value(4.4).run(timeout=120)
+
+    updated_shift = float(
+        metric(
+            dashboard,
+            "Maximum Absolute Downlink Shift"
+        ).split()[0]
+    )
+
+    assert updated_shift == pytest.approx(
+        2 * initial_shift, abs=0.003
+    )
+
+    assert metric(
+        dashboard, "Maximum Absolute Range Rate"
+    ) == initial_range_rate
+
+    assert not dashboard.exception
+
+
+def test_doppler_sign_conventions(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    range_spec = next(
+        spec for spec in specs
+        if spec.get("layout", {})
+        .get("title", {})
+        .get("text") == "Range Rate vs. Time"
+    )
+
+    shift_spec = next(
+        spec for spec in specs
+        if spec.get("layout", {})
+        .get("title", {})
+        .get("text") ==
+        "Uplink and Downlink Doppler Shift vs. Time"
+    )
+
+    rates = next(
+        trace["y"]
+        for trace in range_spec["data"]
+        if trace["name"] == "Relative Range Rate"
+    )
+
+    shifts = shift_spec["data"][1]["y"]
+
+    assert len(rates) == len(shifts)
+
+    for rate, shift in zip(rates, shifts):
+
+        if rate is None or shift is None:
+            continue
+
+        expected_shift = (
+            -rate * 1000 * 2.2e9
+            / 299792458 / 1000
+        )
+
+        assert shift == pytest.approx(
+            expected_shift, abs=0.000001
+        )
+
+    assert not dashboard.exception
+
+
+def test_doppler_compensation_consistency(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    nominal = float(
+        metric(
+            dashboard,
+            "Nominal Carrier Frequency"
+        ).split()[0]
+    )
+
+    received = float(
+        metric(
+            dashboard,
+            "Predicted Received Frequency"
+        ).split()[0]
+    )
+
+    correction = float(
+        metric(
+            dashboard,
+            "Required Receiver Tuning"
+        ).split()[0]
+    )
+
+    assert received == pytest.approx(
+        nominal + correction / 1000,
+        abs=0.000002
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_graphs(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    assert "Range Rate vs. Time" in titles
+
+    assert (
+        "Uplink and Downlink Doppler Shift vs. Time"
+        in titles
+    )
+
+    assert (
+        "Downlink Received Frequency vs. Time"
+        in titles
+    )
+
+    assert (
+        "Downlink Receiver Tuning Correction"
+        in titles
+    )
+
+    assert "Doppler Rate vs. Time" in titles
+
+    assert not dashboard.exception
+
+
+def test_doppler_no_passes(dashboard):
+
+    dashboard.number_input(
+        key="minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        "available for Doppler analysis"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not any(
+        item.label == "Maximum Absolute Downlink Shift"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_doppler_clears_stale_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        item.label == "Valid Doppler Samples"
+        for item in dashboard.metric
+    )
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(2).run()
+
+    assert not any(
+        item.label == "Valid Doppler Samples"
+        for item in dashboard.metric
+    )
 
     assert not dashboard.exception
