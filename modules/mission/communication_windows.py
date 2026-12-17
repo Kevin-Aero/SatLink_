@@ -1,7 +1,7 @@
 """Estimate usable communication time from sampled geometry and RF data."""
 
 import math
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -33,6 +33,10 @@ class LimitingFactor(StrEnum):
     INVALID_DOWNLINK_BUDGET = "invalid_downlink_budget"
     INSUFFICIENT_UPLINK_MARGIN = "insufficient_uplink_margin"
     INSUFFICIENT_DOWNLINK_MARGIN = "insufficient_downlink_margin"
+    INVALID_UPLINK_EB_N0 = "invalid_uplink_eb_n0"
+    INVALID_DOWNLINK_EB_N0 = "invalid_downlink_eb_n0"
+    INSUFFICIENT_UPLINK_EB_N0 = "insufficient_uplink_eb_n0"
+    INSUFFICIENT_DOWNLINK_EB_N0 = "insufficient_downlink_eb_n0"
     INVALID_UPLINK_DOPPLER = "invalid_uplink_doppler"
     INVALID_DOWNLINK_DOPPLER = "invalid_downlink_doppler"
     EXCESSIVE_UPLINK_DOPPLER = "excessive_uplink_doppler"
@@ -219,7 +223,9 @@ class _Threshold:
                 )
 
 
-def _thresholds(requirements: CommunicationRequirements) -> Iterator[_Threshold]:
+def _thresholds(
+    requirements: CommunicationRequirements, minimum_eb_n0_db: Mapping[str, float]
+) -> Iterator[_Threshold]:
     yield _Threshold(
         LimitingFactor.BELOW_ELEVATION_MASK,
         LimitingFactor.INVALID_PROPAGATION,
@@ -240,6 +246,12 @@ def _thresholds(requirements: CommunicationRequirements) -> Iterator[_Threshold]
                 -tolerance,
                 tolerance,
             )
+    for direction, minimum in minimum_eb_n0_db.items():
+        yield _Threshold(
+            LimitingFactor(f"insufficient_{direction}_eb_n0"),
+            LimitingFactor(f"invalid_{direction}_eb_n0"),
+            minimum,
+        )
 
 
 def _utc(timestamp: datetime) -> datetime:
@@ -256,6 +268,7 @@ def _values(
     sample: LinkBudgetSample,
     doppler: DopplerSample | None,
     requirements: CommunicationRequirements,
+    minimum_eb_n0_db: Mapping[str, float],
 ) -> Iterator[float | None]:
     elevation = _finite(sample.elevation_deg)
     distance = _finite(sample.slant_range_m)
@@ -267,15 +280,15 @@ def _values(
         and distance > 0
     )
     yield elevation if valid_geometry else None
-    for direction in requirements.required_directions:
+
+    def link_metric(direction: str, metric: str) -> float | None:
         budget = getattr(sample, direction)
-        yield (
-            _finite(budget.metrics.link_margin_db)
-            if valid_geometry
-            and budget.status != LinkStatus.INVALID
-            and budget.metrics is not None
-            else None
-        )
+        if valid_geometry and budget.status != LinkStatus.INVALID and budget.metrics is not None:
+            return _finite(getattr(budget.metrics, metric))
+        return None
+
+    for direction in requirements.required_directions:
+        yield link_metric(direction, "link_margin_db")
     if requirements.doppler_tolerance_hz is not None:
         for direction in requirements.required_directions:
             carrier = (
@@ -284,6 +297,8 @@ def _values(
                 else None
             )
             yield _finite(carrier.shift_hz) if carrier is not None else None
+    for direction in minimum_eb_n0_db:
+        yield link_metric(direction, "eb_n0_db")
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,8 +387,13 @@ def analyze_communication_windows(
     requirements: CommunicationRequirements = CommunicationRequirements(),
     *,
     doppler_samples: Iterable[DopplerSample] = (),
+    minimum_eb_n0_db: Mapping[str, float] | None = None,
 ) -> CommunicationAvailability:
-    """Assess sample feasibility and derive geometric and usable intervals."""
+    """Derive usable intervals with optional absolute Eb/N0 floors by direction."""
+    eb_n0_floors = dict(minimum_eb_n0_db or {})
+    for direction, minimum in eb_n0_floors.items():
+        if direction not in requirements.required_directions or not math.isfinite(minimum):
+            raise ValueError("Eb/N0 floors must be finite and refer to required directions.")
     timestamps = tuple(_utc(sample.timestamp_utc) for sample in link_budget.samples)
     if any(left >= right for left, right in pairwise(timestamps)):
         raise ValueError("Link budget timestamps must increase strictly.")
@@ -386,10 +406,10 @@ def analyze_communication_windows(
             doppler_by_time[timestamp] = sample
 
     observations = tuple(
-        tuple(_values(sample, doppler_by_time.get(timestamp), requirements))
+        tuple(_values(sample, doppler_by_time.get(timestamp), requirements, eb_n0_floors))
         for timestamp, sample in zip(timestamps, link_budget.samples)
     )
-    thresholds = tuple(_thresholds(requirements))
+    thresholds = tuple(_thresholds(requirements, eb_n0_floors))
     assessments = tuple(
         SampleAssessment(
             timestamp,
