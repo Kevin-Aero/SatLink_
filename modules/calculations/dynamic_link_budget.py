@@ -14,6 +14,8 @@ from modules.calculations.link_budget import (
     calculate_parabolic_gain,
     calculate_pointing_loss,
 )
+from modules.communications.ber import required_eb_n0_db, theoretical_ber
+from modules.communications.modulation import ModulationScheme
 from modules.orbit.ground_station import GroundStation
 from modules.orbit.satellite_tracking import TrackingSample, track_satellite
 from modules.orbit.tle_parser import TLE
@@ -92,10 +94,12 @@ class LinkConfig:
     system_temp_k: float
     bandwidth_hz: float
     bit_rate_bps: float
-    required_eb_n0_db: float
+    required_eb_n0_db: float | None = None
     additional_losses_db: float | ObservationModel = 0.0
     atmospheric_loss: ObservationModel | None = None
     propagation_model: PropagationModel | None = None
+    modulation: ModulationScheme | str | None = None
+    target_ber: float | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -108,8 +112,15 @@ class LinkConfig:
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive.")
-        if not math.isfinite(self.required_eb_n0_db):
-            raise ValueError("Required Eb/N0 must be finite.")
+        if self.modulation is not None:
+            object.__setattr__(self, "modulation", ModulationScheme(self.modulation))
+        if self.target_ber is not None:
+            if self.modulation is None or self.required_eb_n0_db is not None:
+                raise ValueError("A BER target requires modulation and no manual Eb/N0 threshold.")
+            if not 1e-300 <= self.target_ber < 0.5:
+                raise ValueError("Target BER must be in [1e-300, 0.5).")
+        elif self.required_eb_n0_db is None or not math.isfinite(self.required_eb_n0_db):
+            raise ValueError("Enter a finite Eb/N0 threshold or a modulation and target BER.")
         if not callable(self.additional_losses_db):
             _nonnegative(self.additional_losses_db, "Additional loss")
         if self.atmospheric_loss is not None and not callable(self.atmospheric_loss):
@@ -164,6 +175,8 @@ class DirectionSample:
     rx_gain_dbi: float | None = None
     error_message: str | None = None
     propagation: PropagationLoss | None = None
+    theoretical_ber: float | None = None
+    required_eb_n0_db: float | None = None
 
     @property
     def meets_margin(self) -> bool | None:
@@ -248,6 +261,11 @@ def _prepare_antenna(antenna: AntennaConfig, frequency_hz: float) -> _PreparedAn
 class _PreparedLink:
     def __init__(self, config: LinkConfig) -> None:
         self.config = config
+        self.required_eb_n0_db = (
+            required_eb_n0_db(config.modulation, config.target_ber)
+            if config.target_ber is not None
+            else config.required_eb_n0_db
+        )
         self.tx = _prepare_antenna(config.tx_antenna, config.frequency_hz)
         self.rx = _prepare_antenna(config.rx_antenna, config.frequency_hz)
 
@@ -305,7 +323,7 @@ class _PreparedLink:
             system_temp_k=config.system_temp_k,
             bandwidth_hz=config.bandwidth_hz,
             bit_rate_bps=config.bit_rate_bps,
-            required_eb_n0_db=config.required_eb_n0_db,
+            required_eb_n0_db=self.required_eb_n0_db,
             additional_losses_db=rx_cable + rx_fixed + rx_modeled + excess_loss,
             tx_losses_db=tx_cable,
             pointing_loss_db=tx_pointing,
@@ -323,8 +341,15 @@ class _PreparedLink:
                 if metrics.link_margin_db >= 0
                 else LinkStatus.INSUFFICIENT_MARGIN
             )
+        ber = (
+            theoretical_ber(config.modulation, metrics.eb_n0_db)
+            if config.modulation is not None
+            else None
+        )
         return DirectionSample(
-            status, metrics, losses, self.tx.gain_dbi, self.rx.gain_dbi, propagation=propagation
+            status, metrics, losses, self.tx.gain_dbi, self.rx.gain_dbi,
+            propagation=propagation, theoretical_ber=ber,
+            required_eb_n0_db=self.required_eb_n0_db,
         )
 
 
