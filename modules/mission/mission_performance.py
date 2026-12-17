@@ -14,7 +14,11 @@ from modules.calculations.dynamic_link_budget import (
 )
 from modules.calculations.link_budget import calculate_eb_n0
 from modules.communications.ber import required_eb_n0_db, theoretical_ber
-from modules.communications.throughput import ThroughputConfig, ThroughputRates, calculate_throughput
+from modules.communications.throughput import (
+    ThroughputConfig,
+    ThroughputRates,
+    calculate_throughput,
+)
 from modules.mission.communication_windows import (
     CommunicationAvailability,
     CommunicationDirection,
@@ -124,6 +128,28 @@ def _budget_at_rate(
     return replace(sample, **{direction: replace(budget, metrics=adjusted_metrics)})
 
 
+def interpolate_payload_rate(
+    left: ThroughputSample, right: ThroughputSample, timestamp: datetime
+) -> float:
+    """Interpolate the configured payload rate within a usable contact segment."""
+    span = (right.timestamp_utc - left.timestamp_utc).total_seconds()
+    fraction = (timestamp - left.timestamp_utc).total_seconds() / span if span else 0.0
+    return (
+        (1 - fraction) * left.configured_rates.payload_bit_rate_bps
+        + fraction * right.configured_rates.payload_bit_rate_bps
+    )
+
+
+def integrate_payload_segment(
+    left: ThroughputSample, right: ThroughputSample, start: datetime, end: datetime
+) -> tuple[float, float]:
+    """Return bits and peak payload rate for a contact inside one sample pair."""
+    start_rate = interpolate_payload_rate(left, right, start)
+    end_rate = interpolate_payload_rate(left, right, end)
+    bits = (start_rate / 2 + end_rate / 2) * (end - start).total_seconds()
+    return bits, max(start_rate, end_rate)
+
+
 def _integrate_windows(
     samples: tuple[ThroughputSample, ...], windows: tuple[CommunicationWindow, ...]
 ) -> Iterator[tuple[int, float, float]]:
@@ -136,15 +162,8 @@ def _integrate_windows(
             left, right = samples[index : index + 2]
             start = max(window.start_utc, left.timestamp_utc)
             end = min(window.end_utc, right.timestamp_utc)
-            interval = (right.timestamp_utc - left.timestamp_utc).total_seconds()
-            left_rate = left.configured_rates.payload_bit_rate_bps
-            right_rate = right.configured_rates.payload_bit_rate_bps
-            first = (start - left.timestamp_utc).total_seconds() / interval
-            last = (end - left.timestamp_utc).total_seconds() / interval
-            start_rate = (1 - first) * left_rate + first * right_rate
-            end_rate = (1 - last) * left_rate + last * right_rate
-            bits = (start_rate / 2 + end_rate / 2) * (end - start).total_seconds()
-            yield window.pass_id, bits, max(start_rate, end_rate)
+            bits, peak_rate = integrate_payload_segment(left, right, start, end)
+            yield window.pass_id, bits, peak_rate
             if right.timestamp_utc > window.end_utc:
                 break
             index += 1
@@ -244,6 +263,45 @@ def analyze_mission_performance(
     )
 
 
+def analyze_configured_mission(
+    budget: DynamicLinkBudget,
+    station: GroundStation,
+    doppler_samples: Iterable[DopplerSample] = (),
+    *,
+    uplink: LinkConfig,
+    downlink: LinkConfig,
+    throughput: ThroughputConfig,
+    payload_direction: CommunicationDirection | str = CommunicationDirection.DOWNLINK,
+    requirements: CommunicationRequirements | None = None,
+    gross_rate_limit_bps: GrossRateLimit | None = None,
+    target_ber: float | None = None,
+    mission_target_bits: float | None = None,
+) -> MissionPerformance:
+    """Apply a station mask and RF hardware constraints to a precomputed budget."""
+    direction, requirements = _requirements_for_payload(payload_direction, requirements)
+    configs = {"uplink": uplink, "downlink": downlink}
+    payload_link = configs[direction]
+    if payload_link.modulation is not None and payload_link.modulation != throughput.modulation:
+        raise ValueError("The payload link and throughput configuration must use the same modulation.")
+    throughput = replace(
+        throughput, bandwidth_hz=min(throughput.bandwidth_hz, payload_link.bandwidth_hz)
+    )
+    requirements = replace(
+        requirements,
+        minimum_elevation_deg=max(requirements.minimum_elevation_deg, station.min_elevation_deg),
+    )
+    if gross_rate_limit_bps is None:
+        gross_rate_limit_bps = payload_link.bit_rate_bps
+    if target_ber is None:
+        target_ber = payload_link.target_ber
+    return analyze_mission_performance(
+        budget, throughput, payload_direction=direction, requirements=requirements,
+        doppler_samples=doppler_samples,
+        gross_rate_limit_bps=gross_rate_limit_bps, target_ber=target_ber,
+        mission_target_bits=mission_target_bits,
+    )
+
+
 def simulate_mission_performance(
     tle: TLE,
     station: GroundStation,
@@ -261,37 +319,23 @@ def simulate_mission_performance(
     mission_target_bits: float | None = None,
 ) -> MissionPerformance:
     """Track once, using the station mask and the selected link's modem constraints."""
-    direction, requirements = _requirements_for_payload(payload_direction, requirements)
-    configs = {"uplink": uplink, "downlink": downlink}
-    payload_link = configs[direction]
-    if payload_link.modulation is not None and payload_link.modulation != throughput.modulation:
-        raise ValueError("The payload link and throughput configuration must use the same modulation.")
-    throughput = replace(
-        throughput, bandwidth_hz=min(throughput.bandwidth_hz, payload_link.bandwidth_hz)
-    )
-    requirements = replace(
-        requirements,
-        minimum_elevation_deg=max(requirements.minimum_elevation_deg, station.min_elevation_deg),
-    )
-    if gross_rate_limit_bps is None:
-        gross_rate_limit_bps = payload_link.bit_rate_bps
-    if target_ber is None:
-        target_ber = payload_link.target_ber
+    _, effective_requirements = _requirements_for_payload(payload_direction, requirements)
     tracking = track_satellite(tle, station, start_utc, duration, time_step)
     budget = analyze_link_budget(tracking, uplink=uplink, downlink=downlink)
     doppler_samples = ()
-    if requirements.doppler_tolerance_hz is not None:
+    if effective_requirements.doppler_tolerance_hz is not None:
+        configs = {"uplink": uplink, "downlink": downlink}
         doppler_samples = analyze_doppler(
             tracking,
             **{
                 f"{required}_frequency_hz": configs[required].frequency_hz
-                for required in requirements.required_directions
+                for required in effective_requirements.required_directions
             },
         ).samples
-
-    return analyze_mission_performance(
-        budget, throughput, payload_direction=direction, requirements=requirements,
-        doppler_samples=doppler_samples,
+    return analyze_configured_mission(
+        budget, station, doppler_samples,
+        uplink=uplink, downlink=downlink, throughput=throughput,
+        payload_direction=payload_direction, requirements=requirements,
         gross_rate_limit_bps=gross_rate_limit_bps, target_ber=target_ber,
         mission_target_bits=mission_target_bits,
     )
