@@ -197,6 +197,7 @@ def render_link_configuration(direction):
 # ==========================================
 
 def render_dynamic_link_budget():
+    st.session_state.pop("shared_dynamic_link_config", None)
 
     st.header("📡 Dynamic Link Budget")
 
@@ -293,7 +294,13 @@ def render_dynamic_link_budget():
 
     if uplink_config is None or downlink_config is None:
         return
+    # Share validated RF configurations
+    # with the Mission Timeline dashboard.
 
+    st.session_state["shared_dynamic_link_config"] = {
+        "uplink": uplink_config,
+        "downlink": downlink_config
+    }
     st.success(
         "Uplink and downlink configurations are valid."
     )
