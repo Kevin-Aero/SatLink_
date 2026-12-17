@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 9
+    assert len(dashboard.tabs) == 10
+    assert dashboard.tabs[9].label == "📡 Dynamic Link Budget"
     assert dashboard.tabs[8].label == "📡 Doppler Analysis"
     assert dashboard.tabs[7].label == "🛰️ Pass Prediction"
     assert dashboard.tabs[6].label == "📡 Ground Station Tracking"
@@ -844,6 +845,387 @@ def test_doppler_clears_stale_results(dashboard):
     assert not any(
         item.label == "Valid Doppler Samples"
         for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+def test_dynamic_link_default_configuration(dashboard):
+
+    assert dashboard.number_input(
+        key="dynamic_uplink_tx_power"
+    ).value == 20.0
+
+    assert dashboard.number_input(
+        key="dynamic_downlink_tx_power"
+    ).value == 5.0
+
+    assert dashboard.number_input(
+        key="dynamic_uplink_frequency"
+    ).value == pytest.approx(2.05)
+
+    assert dashboard.number_input(
+        key="dynamic_downlink_frequency"
+    ).value == pytest.approx(2.2)
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_requires_prediction(dashboard):
+
+    assert not any(
+        item.key == "dynamic_selected_pass"
+        for item in dashboard.selectbox
+    )
+
+    assert any(
+        "before performing dynamic link analysis"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert int(
+        metric(dashboard, "Valid Dynamic Link Samples")
+    ) > 0
+
+    assert metric(
+        dashboard, "Instantaneous Slant Range"
+    ).endswith(" km")
+
+    assert metric(
+        dashboard, "Instantaneous Uplink Received Power"
+    ).endswith(" dBm")
+
+    assert metric(
+        dashboard, "Instantaneous Downlink Link Margin"
+    ).endswith(" dB")
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_power_scaling(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_uplink = float(
+        metric(
+            dashboard,
+            "Instantaneous Uplink Received Power"
+        ).split()[0]
+    )
+
+    initial_downlink = metric(
+        dashboard,
+        "Instantaneous Downlink Received Power"
+    )
+
+    dashboard.number_input(
+        key="dynamic_uplink_tx_power"
+    ).set_value(40.0).run(timeout=120)
+
+    updated_uplink = float(
+        metric(
+            dashboard,
+            "Instantaneous Uplink Received Power"
+        ).split()[0]
+    )
+
+    assert updated_uplink - initial_uplink == pytest.approx(
+        3.0103, abs=0.02
+    )
+
+    assert metric(
+        dashboard,
+        "Instantaneous Downlink Received Power"
+    ) == initial_downlink
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_frequency_scaling(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_fspl = float(
+        metric(
+            dashboard,
+            "Minimum Downlink FSPL"
+        ).split()[0]
+    )
+
+    initial_range = metric(
+        dashboard,
+        "Minimum Sampled Slant Range"
+    )
+
+    dashboard.number_input(
+        key="dynamic_downlink_frequency"
+    ).set_value(4.4).run(timeout=120)
+
+    updated_fspl = float(
+        metric(
+            dashboard,
+            "Minimum Downlink FSPL"
+        ).split()[0]
+    )
+
+    assert updated_fspl - initial_fspl == pytest.approx(
+        6.0206, abs=0.02
+    )
+
+    assert metric(
+        dashboard,
+        "Minimum Sampled Slant Range"
+    ) == initial_range
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_data_rate_scaling(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_margin = float(
+        metric(
+            dashboard,
+            "Instantaneous Downlink Link Margin"
+        ).split()[0]
+    )
+
+    dashboard.number_input(
+        key="dynamic_downlink_data_rate"
+    ).set_value(2.0).run(timeout=120)
+
+    updated_margin = float(
+        metric(
+            dashboard,
+            "Instantaneous Downlink Link Margin"
+        ).split()[0]
+    )
+
+    assert updated_margin - initial_margin == pytest.approx(
+        -3.0103, abs=0.02
+    )
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_timestamp_selection(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    initial_range = metric(
+        dashboard,
+        "Instantaneous Slant Range"
+    )
+
+    slider = dashboard.select_slider(
+        key="dynamic_timestamp_index"
+    )
+
+    assert len(slider.options) > 1
+
+    slider.set_value(
+        len(slider.options) // 2
+    ).run(timeout=120)
+
+    updated_range = metric(
+        dashboard,
+        "Instantaneous Slant Range"
+    )
+
+    assert initial_range != updated_range
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_graphs(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    expected_titles = [
+        "Dynamic Slant Range vs. Time",
+        "Dynamic Free-Space Path Loss vs. Time",
+        "Dynamic Received Power vs. Time",
+        "Dynamic C/N₀ vs. Time",
+        "Dynamic C/N vs. Time",
+        "Dynamic Eb/N₀ vs. Time",
+        "Dynamic Link Margin vs. Time",
+        "Link Availability During Visible Time"
+    ]
+
+    for title in expected_titles:
+        assert title in titles
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_availability(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    for direction in ("Uplink", "Downlink"):
+
+        availability = float(
+            metric(
+                dashboard,
+                f"{direction} Link Availability"
+            ).replace("%", "")
+        )
+
+        assert 0 <= availability <= 100
+
+        minimum_power = float(
+            metric(
+                dashboard,
+                f"Minimum {direction} Received Power"
+            ).split()[0]
+        )
+
+        maximum_power = float(
+            metric(
+                dashboard,
+                f"Maximum {direction} Received Power"
+            ).split()[0]
+        )
+
+        assert minimum_power <= maximum_power
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_no_passes(dashboard):
+
+    dashboard.number_input(
+        key="minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        "available for dynamic link analysis"
+        in item.value
+        for item in dashboard.info
+    )
+
+    assert not any(
+        item.label == "Valid Dynamic Link Samples"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_dynamic_link_clears_stale_results(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert any(
+        item.label == "Valid Dynamic Link Samples"
+        for item in dashboard.metric
+    )
+
+    dashboard.slider(
+        key="prediction_duration_days"
+    ).set_value(2).run()
+
+    assert not any(
+        item.label == "Valid Dynamic Link Samples"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+def test_dynamic_static_link_budget_agreement(dashboard):
+
+    from modules.calculations.link_budget import (
+        calculate_link_metrics
+    )
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    slant_range_km = float(
+        metric(
+            dashboard,
+            "Instantaneous Slant Range"
+        ).split()[0]
+    )
+
+    static_result = calculate_link_metrics(
+        tx_power_watts=5.0,
+        tx_antenna_gain_dbi=15.0,
+        rx_antenna_gain_dbi=30.0,
+        frequency_hz=2.2e9,
+        slant_range_m=slant_range_km * 1000,
+        system_temp_k=290.0,
+        bandwidth_hz=1e6,
+        bit_rate_bps=1e6,
+        required_eb_n0_db=10.0,
+        additional_losses_db=3.0,
+        tx_losses_db=1.0,
+        pointing_loss_db=0.0
+    )
+
+    dynamic_power = float(
+        metric(
+            dashboard,
+            "Instantaneous Downlink Received Power"
+        ).split()[0]
+    )
+
+    dynamic_margin = float(
+        metric(
+            dashboard,
+            "Instantaneous Downlink Link Margin"
+        ).split()[0]
+    )
+
+    assert dynamic_power == pytest.approx(
+        static_result["received_power_dbm"],
+        abs=0.02
+    )
+
+    assert dynamic_margin == pytest.approx(
+        static_result["link_margin_db"],
+        abs=0.02
     )
 
     assert not dashboard.exception

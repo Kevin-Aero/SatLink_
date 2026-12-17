@@ -14,6 +14,9 @@ from modules.dashboard.pass_prediction import (
     render_pass_prediction
 )
 from modules.dashboard.doppler import render_doppler
+from modules.dashboard.dynamic_link_budget import (
+    render_dynamic_link_budget
+)
 
 
 def main():
@@ -40,7 +43,8 @@ def main():
         simulation_tab,
         tracking_tab,
         prediction_tab,
-        doppler_tab
+        doppler_tab,
+        dynamic_link_tab
     ) = st.tabs([
         "🛰️ Mission Configuration",
         "📊 Link Budget Analysis",
@@ -50,7 +54,8 @@ def main():
         "🛰️ Orbital Simulation",
         "📡 Ground Station Tracking",
         "🛰️ Pass Prediction",
-        "📡 Doppler Analysis"
+        "📡 Doppler Analysis",
+        "📡 Dynamic Link Budget"
     ])
 
     with antenna_tab:
@@ -81,6 +86,9 @@ def main():
 
     with doppler_tab:
         render_doppler()
+
+    with dynamic_link_tab:
+        render_dynamic_link_budget()
 
 
 if __name__ == "__main__":
