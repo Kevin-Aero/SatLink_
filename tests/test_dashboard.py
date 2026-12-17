@@ -19,7 +19,8 @@ def metric(app, label):
 
 def test_default_tabs_and_charts(dashboard):
     assert not dashboard.error
-    assert len(dashboard.tabs) == 10
+    assert len(dashboard.tabs) == 11
+    assert dashboard.tabs[10].label == "🛰️ Mission Timeline"
     assert dashboard.tabs[9].label == "📡 Dynamic Link Budget"
     assert dashboard.tabs[8].label == "📡 Doppler Analysis"
     assert dashboard.tabs[7].label == "🛰️ Pass Prediction"
@@ -1229,3 +1230,433 @@ def test_dynamic_static_link_budget_agreement(dashboard):
     )
 
     assert not dashboard.exception
+
+def run_mission_for_test(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    assert not dashboard.exception
+
+    return dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+
+def test_mission_timeline_requires_prediction(dashboard):
+
+    assert any(
+        "before running mission analysis" in item.value
+        for item in dashboard.info
+    )
+
+    assert not any(
+        item.key == "run_mission_timeline"
+        for item in dashboard.button
+    )
+
+    assert not dashboard.exception
+
+
+def test_mission_default_constraints(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    assert dashboard.number_input(
+        key="mission_required_margin"
+    ).value == 0.0
+
+    assert dashboard.checkbox(
+        key="mission_enable_doppler"
+    ).value is True
+
+    assert dashboard.selectbox(
+        key="mission_communication_direction"
+    ).value == "Bidirectional"
+
+    assert not dashboard.exception
+
+
+def test_mission_availability_results(dashboard):
+
+    report = run_mission_for_test(dashboard)
+
+    stats = report.statistics
+
+    assert stats.simulation_duration_seconds > 0
+
+    assert (
+        0 <= stats.usable_communication_seconds
+        <= stats.geometric_visibility_seconds
+        <= stats.simulation_duration_seconds
+    )
+
+    assert (
+        0 <= stats.communication_availability_percent
+        <= stats.geometric_availability_percent
+        <= 100
+    )
+
+    assert 0 <= stats.usable_geometric_contact_percent <= 100
+
+    assert not dashboard.exception
+
+
+def test_mission_availability_consistency(dashboard):
+
+    report = run_mission_for_test(dashboard)
+
+    stats = report.statistics
+
+    usable_duration = sum(
+        window.duration_seconds
+        for window in report.windows
+    )
+
+    geometric_duration = sum(
+        contact.duration_seconds
+        for contact in report.passes
+    )
+
+    outage_duration = sum(
+        interval.duration_seconds
+        for interval in report.unavailable_intervals
+    )
+
+    assert usable_duration == pytest.approx(
+        stats.usable_communication_seconds,
+        abs=0.00001
+    )
+
+    assert geometric_duration == pytest.approx(
+        stats.geometric_visibility_seconds,
+        abs=0.00001
+    )
+
+    assert usable_duration + outage_duration == pytest.approx(
+        stats.simulation_duration_seconds,
+        abs=0.00001
+    )
+
+
+def test_mission_contact_schedule(dashboard):
+
+    report = run_mission_for_test(dashboard)
+
+    passes = {
+        contact.pass_id: contact
+        for contact in report.passes
+    }
+
+    for window in report.windows:
+
+        contact = passes[window.pass_id]
+
+        assert window.duration_seconds > 0
+
+        assert (
+            contact.start_utc
+            <= window.start_utc
+            < window.end_utc
+            <= contact.end_utc
+        )
+
+        assert window.worst_case_margin_db >= -0.00001
+
+    assert not dashboard.exception
+
+
+def test_mission_empty_usable_windows(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    dashboard.number_input(
+        key="mission_required_margin"
+    ).set_value(100.0).run()
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    report = dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+    assert len(report.windows) == 0
+
+    assert report.statistics.usable_communication_seconds == 0
+
+    assert metric(
+        dashboard,
+        "Mission Communication Availability"
+    ) == "0.00%"
+
+    assert not dashboard.exception
+
+
+def test_mission_no_geometric_contact(dashboard):
+
+    dashboard.button(
+        key="run_pass_prediction"
+    ).click().run(timeout=120)
+
+    dashboard.number_input(
+        key="mission_minimum_elevation"
+    ).set_value(90.0).run()
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    report = dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+    assert len(report.passes) == 0
+
+    assert len(report.windows) == 0
+
+    assert metric(
+        dashboard,
+        "Mission Geometric Availability"
+    ) == "0.00%"
+
+    assert not dashboard.exception
+
+
+def test_mission_margin_constraint(dashboard):
+
+    initial_report = run_mission_for_test(dashboard)
+
+    initial_duration = (
+        initial_report.statistics.usable_communication_seconds
+    )
+
+    dashboard.number_input(
+        key="mission_required_margin"
+    ).set_value(10.0).run()
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    updated_report = dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+    assert (
+        updated_report.statistics.usable_communication_seconds
+        <= initial_duration + 0.00001
+    )
+
+    assert not dashboard.exception
+
+
+def test_mission_disable_doppler(dashboard):
+
+    initial_report = run_mission_for_test(dashboard)
+
+    initial_duration = (
+        initial_report.statistics.usable_communication_seconds
+    )
+
+    dashboard.checkbox(
+        key="mission_enable_doppler"
+    ).set_value(False).run()
+
+    assert dashboard.number_input(
+        key="mission_doppler_tolerance"
+    ).disabled
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    updated_report = dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+    assert (
+        updated_report.statistics.usable_communication_seconds
+        >= initial_duration - 0.00001
+    )
+
+    assert not dashboard.exception
+
+
+def test_mission_communication_direction(dashboard):
+
+    initial_report = run_mission_for_test(dashboard)
+
+    initial_duration = (
+        initial_report.statistics.usable_communication_seconds
+    )
+
+    dashboard.selectbox(
+        key="mission_communication_direction"
+    ).set_value("Downlink Only").run()
+
+    dashboard.button(
+        key="run_mission_timeline"
+    ).click().run(timeout=120)
+
+    updated_report = dashboard.session_state[
+        "mission_timeline_result"
+    ]["report"]
+
+    assert (
+        updated_report.statistics.usable_communication_seconds
+        >= initial_duration - 0.00001
+    )
+
+    assert not dashboard.exception
+
+
+def test_mission_stale_result_invalidation(dashboard):
+
+    run_mission_for_test(dashboard)
+
+    dashboard.number_input(
+        key="mission_required_margin"
+    ).set_value(5.0).run()
+
+    assert not any(
+        item.label == "Total Mission Duration"
+        for item in dashboard.metric
+    )
+
+    assert not dashboard.exception
+
+
+def test_mission_pass_ranking(dashboard):
+
+    from modules.mission.communication_windows import (
+        PassRanking,
+        rank_passes,
+    )
+
+    report = run_mission_for_test(dashboard)
+
+    assert report.passes
+
+    dashboard.selectbox(
+        key="mission_pass_ranking"
+    ).set_value("Maximum Elevation").run()
+
+    ranked = rank_passes(
+        report.passes,
+        PassRanking.MAX_ELEVATION
+    )
+
+    assert metric(
+        dashboard,
+        "Highest Ranked Mission Pass"
+    ) == f"Pass {ranked[0].pass_id}"
+
+    assert not dashboard.exception
+
+
+def test_mission_graphs(dashboard):
+
+    report = run_mission_for_test(dashboard)
+
+    specs = [
+        json.loads(chart.proto.spec)
+        for chart in dashboard.get("plotly_chart")
+    ]
+
+    titles = [
+        spec.get("layout", {})
+        .get("title", {})
+        .get("text", "")
+        for spec in specs
+    ]
+
+    assert "Mission Communication Status Timeline" in titles
+
+    assert "Mission Time Distribution" in titles
+
+    assert "Mission Availability Comparison" in titles
+
+    if report.passes:
+
+        assert (
+            "Utilization of Geometric Contact Time"
+            in titles
+        )
+
+        assert "Ranked Satellite Pass Comparison" in titles
+
+    assert not dashboard.exception
+
+def test_mission_overlapping_constraints():
+
+    from modules.dashboard.mission_timeline import (
+        classify_interval,
+        format_factors,
+    )
+
+    from modules.mission.communication_windows import (
+        LimitingFactor,
+    )
+
+    factors = (
+        LimitingFactor.INSUFFICIENT_UPLINK_MARGIN,
+        LimitingFactor.EXCESSIVE_DOWNLINK_DOPPLER,
+    )
+
+    assert classify_interval(factors) == "Multiple Constraints"
+
+    description = format_factors(factors)
+
+    assert "Insufficient Uplink Margin" in description
+
+    assert "Excessive Downlink Doppler" in description
+
+
+def test_mission_invalid_data_classification():
+
+    from modules.dashboard.mission_timeline import (
+        classify_interval,
+    )
+
+    from modules.mission.communication_windows import (
+        LimitingFactor,
+    )
+
+    assert classify_interval(
+        (LimitingFactor.INVALID_PROPAGATION,)
+    ) == "Unavailable Data"
+
+    assert classify_interval(
+        (LimitingFactor.BELOW_ELEVATION_MASK,)
+    ) == "Below Elevation Mask"
+
+    assert classify_interval(()) == "Usable Communication"
+
+
+def test_mission_partial_window_boundaries(dashboard):
+
+    report = run_mission_for_test(dashboard)
+
+    start = report.samples[0].timestamp_utc
+    end = report.samples[-1].timestamp_utc
+
+    for window in report.windows:
+
+        assert window.partial_start == (
+            window.start_utc == start
+        )
+
+        assert window.partial_end == (
+            window.end_utc == end
+        )
